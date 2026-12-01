@@ -1025,44 +1025,53 @@ impl Near {
     /// Every part instance drawn this frame, drawn again one by one with an occlusion query
     /// against the frame's finished depth (equal depth passes: the part is what the pixel shows).
     fn measure_occlusion(&self, ctx: &Ctx, enc: &mut wgpu::CommandEncoder) {
-        let n = self.sorted.len().min(65536) as u32;
+        // (WebGPU allows 4096 queries in a set here: one pass and one set per 4096 parts)
+        const CHUNK: u32 = 4096;
+        let n = self.sorted.len().min(1 << 20) as u32;
         let d = &ctx.device;
-        let set = d.create_query_set(&wgpu::QuerySetDescriptor { label: Some("near occlusion"), ty: wgpu::QueryType::Occlusion, count: n });
         let resolve = d.create_buffer(&wgpu::BufferDescriptor { label: Some("near occlusion resolve"), size: n as u64 * 8, usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false });
         let read = d.create_buffer(&wgpu::BufferDescriptor { label: Some("near occlusion read"), size: n as u64 * 8, usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
-        let mut tris = Vec::with_capacity(n as usize);
-        {
-            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("near occlusion measurement"),
-                color_attachments: &[Some(ctx.hdr_attachment())],
-                depth_stencil_attachment: Some(ctx.depth_attachment()),
-                timestamp_writes: None,
-                occlusion_query_set: Some(&set),
-                multiview_mask: None,
-            });
-            pass.set_pipeline(&self.occl_pipeline);
-            pass.set_bind_group(0, &self.bind, &[]);
-            pass.set_vertex_buffer(1, self.part_inst.slice(..));
-            let mut q = 0u32;
-            'all: for (variant, a) in &self.draws {
-                let vm = self.meshes[*variant as usize].as_ref().unwrap();
-                pass.set_vertex_buffer(0, vm.vertices.slice(..));
-                pass.set_index_buffer(vm.indices.slice(..), wgpu::IndexFormat::Uint32);
-                pass.set_bind_group(1, &vm.textures, &[]);
-                for i in a.first_instance..a.first_instance + a.instance_count {
-                    if q >= n {
-                        break 'all;
-                    }
-                    pass.begin_occlusion_query(q);
-                    pass.draw_indexed(a.first_index..a.first_index + a.index_count, a.base_vertex, i..i + 1);
-                    pass.end_occlusion_query();
-                    tris.push(a.index_count as f64 / 3.0);
-                    q += 1;
-                }
+        // every part instance in draw order: (draw, instance)
+        let mut list: Vec<(usize, u32)> = Vec::with_capacity(n as usize);
+        for (k, (_, a)) in self.draws.iter().enumerate() {
+            for i in a.first_instance..a.first_instance + a.instance_count {
+                list.push((k, i));
             }
         }
-        let q = tris.len() as u32;
-        enc.resolve_query_set(&set, 0..q, &resolve, 0);
+        list.truncate(n as usize);
+        let tris: Vec<f64> = list.iter().map(|&(k, _)| self.draws[k].1.index_count as f64 / 3.0).collect();
+        for (c, chunk) in list.chunks(CHUNK as usize).enumerate() {
+            let set = d.create_query_set(&wgpu::QuerySetDescriptor { label: Some("near occlusion"), ty: wgpu::QueryType::Occlusion, count: chunk.len() as u32 });
+            {
+                let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("near occlusion measurement"),
+                    color_attachments: &[Some(ctx.hdr_attachment())],
+                    depth_stencil_attachment: Some(ctx.depth_attachment()),
+                    timestamp_writes: None,
+                    occlusion_query_set: Some(&set),
+                    multiview_mask: None,
+                });
+                pass.set_pipeline(&self.occl_pipeline);
+                pass.set_bind_group(0, &self.bind, &[]);
+                pass.set_vertex_buffer(1, self.part_inst.slice(..));
+                let mut bound = usize::MAX;
+                for (q, &(k, i)) in chunk.iter().enumerate() {
+                    let (variant, a) = &self.draws[k];
+                    if bound != *variant as usize {
+                        let vm = self.meshes[*variant as usize].as_ref().unwrap();
+                        pass.set_vertex_buffer(0, vm.vertices.slice(..));
+                        pass.set_index_buffer(vm.indices.slice(..), wgpu::IndexFormat::Uint32);
+                        pass.set_bind_group(1, &vm.textures, &[]);
+                        bound = *variant as usize;
+                    }
+                    pass.begin_occlusion_query(q as u32);
+                    pass.draw_indexed(a.first_index..a.first_index + a.index_count, a.base_vertex, i..i + 1);
+                    pass.end_occlusion_query();
+                }
+            }
+            enc.resolve_query_set(&set, 0..chunk.len() as u32, &resolve, (c as u64) * CHUNK as u64 * 8);
+        }
+        let q = list.len() as u32;
         enc.copy_buffer_to_buffer(&resolve, 0, &read, 0, q as u64 * 8);
         // (mapped once the frame is submitted: the callback runs after the GPU is done)
         let (result, busy, r) = (self.occl_result.clone(), self.occl_busy.clone(), read.clone());
@@ -1072,8 +1081,7 @@ impl Near {
             r.slice(..q as u64 * 8).map_async(wgpu::MapMode::Read, move |res| tx(res.is_ok()));
             if rx.await {
                 let data = r.slice(..q as u64 * 8).get_mapped_range().unwrap();
-                let samples: Vec<u64> = data.chunks_exact(8).map(|c| u64::from_le_bytes(c.try_into().unwrap())).collect();
-                let seen: Vec<bool> = samples.iter().map(|&v| v > 0).collect();
+                let seen: Vec<bool> = data.chunks_exact(8).map(|c| u64::from_le_bytes(c.try_into().unwrap()) > 0).collect();
                 let tri_seen: f64 = tris.iter().zip(&seen).filter(|x| *x.1).map(|x| *x.0).sum();
                 *result.borrow_mut() = [q as f64, seen.iter().filter(|&&b| b).count() as f64, tris.iter().sum(), tri_seen];
                 drop(data);
@@ -1081,7 +1089,6 @@ impl Near {
             }
             busy.set(false);
         });
-        drop(set);
     }
 
     fn draw_meshes(&self, pass: &mut wgpu::RenderPass, s: &Settings) {

@@ -14,7 +14,9 @@ A level is the mesh with its vertices merged on a grid of `cell` metres, leaf by
     quarter-tile of the texture, so leaves never weld together and texture seams stay seams;
   * a piece that the grid would lose (it comes out with under 60% of its area, or is under 2.5
     cells long) becomes a card instead: the rectangle of its two main axes (a second one across
-    it if the piece is a rod, not a sheet), with the texture laid on by an affine fit;
+    it if the piece is a rod, not a sheet), showing the texture at one point of the piece's own
+    surface chosen by area (so its colour is one the piece has, and the mean over cards is the
+    piece's mean colour);
   * every vertex carries `cover` = the piece's true area over the area of what stands for it.
     The shader draws the piece with that opacity (by alpha test, alpha to coverage or a
     stochastic threshold: the technique's leaf modes), so foliage does not thin or fatten with
@@ -139,7 +141,24 @@ class Mesh:
                     B[:, a, b] = np.bincount(self.comp, weights=X[:, a] * self.uv[:, b], minlength=nc)
             A += np.eye(3)[None] * (1e-9 + 1e-6 * np.trace(A, axis1=1, axis2=2)[:, None, None])
             fits.append(np.linalg.solve(A, B))
-        self._cards = dict(c=c, axes=axes, ev=ev, lo=lo, hi=hi, nsum=nsum, first=first, fits=fits)
+        # one point of each piece's own surface, chosen by area: a card shows the texture there
+        # (an affine fit over a twig reaches into the bark and fill around the needles: the
+        # pine's leaf texture has no alpha and is mostly brown), so its colour is one the piece
+        # really has, and over many cards the piece's mean
+        rng = np.random.default_rng(0x5EED)
+        uv_pick = np.zeros((nc, 2))
+        tuv = self.uv[i].mean(1)
+        order_t = np.argsort(self.tcomp, kind="stable")
+        tc_sorted = self.tcomp[order_t]
+        cum = np.cumsum(w[order_t])
+        st = np.searchsorted(tc_sorted, np.arange(nc))
+        en = np.searchsorted(tc_sorted, np.arange(nc), side="right")
+        has = en > st
+        base = np.where(st > 0, cum[np.maximum(st - 1, 0)], 0.0)
+        target = base + rng.random(nc) * (cum[np.maximum(en - 1, 0)] - base)
+        pick = np.clip(np.searchsorted(cum, target), st, np.maximum(en - 1, st))
+        uv_pick[has] = tuv[order_t[pick[has]]]
+        self._cards = dict(c=c, axes=axes, ev=ev, lo=lo, hi=hi, nsum=nsum, first=first, fits=fits, uv=uv_pick)
         return self._cards
 
     def level(self, cell):
@@ -209,7 +228,7 @@ class Mesh:
                     x = np.where(u, hi[s, 0], lo[s, 0])
                     y = np.where(v, hi[s, second], lo[s, second])
                     p = c[s] + ax[s, 0] * x[:, None] + ax[s, second] * y[:, None]
-                    t = fit[:, 0] + fit[:, 1] * x[:, None] + fit[:, 2] * y[:, None]
+                    t = f["uv"][ci[s]].astype(np.float32)
                     corners.append((p, t))
                 rect = e[s, 0] * e[s, second]
                 # a sheet: its area over the rectangle's. A rod: solid from the side (its two
