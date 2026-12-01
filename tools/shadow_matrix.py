@@ -26,7 +26,7 @@ EXPERIMENTS = {
     "grid8_cellmax": "hmax=1",
     "grid8_nohbyte": "hbyte=0",
     "grid8_starttop": "start=-1",
-    "grid8_noterr": "terr=0",
+    "grid8_terr": "terr=1",
     "grid8_1frame_ns1": "acc=0&ns=1",
     "grid4": "cell=4",
     "grid16": "cell=16",

@@ -140,7 +140,7 @@ impl Opts {
             hbyte: num("hbyte", 1.0) > 0.5,
             jitter: num("jit", 1.0) > 0.5,
             miss: num("miss", 0.0) as u32,
-            terrain: num("terr", 1.0) > 0.5,
+            terrain: num("terr", 0.0) > 0.5,
             pos: num("pos", if num("acc", 1.0) > 0.5 { 2.0 } else { 1.0 }) as u32,
             start: num("start", 0.0) as i32,
             leaf: (num("leaf", 4.0) as u32).clamp(1, 31),
