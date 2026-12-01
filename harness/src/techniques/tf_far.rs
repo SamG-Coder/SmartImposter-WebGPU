@@ -126,6 +126,8 @@ struct Config {
     tile: f32,
     bins: u32,
     self_shadow: bool,
+    /// measure how much the picture changes from frame to frame, and post it beside the run's results
+    metric: bool,
 }
 
 fn page_query() -> String {
@@ -168,6 +170,7 @@ impl Config {
             tile: 256.0,
             bins: 32,
             self_shadow: false,
+            metric: false,
         };
         for kv in text.split(',').filter(|s| !s.is_empty()) {
             let (k, v) = kv.split_once(':').unwrap_or((kv, "1"));
@@ -229,6 +232,7 @@ impl Config {
                 "tile" => c.tile = f(),
                 "bins" => c.bins = f() as u32,
                 "ss" => c.self_shadow = on,
+                "metric" => c.metric = on,
                 _ => panic!("far: no setting {k}"),
             }
         }
@@ -490,6 +494,7 @@ pub struct Far {
     pyramid: Option<Pyramid>,
     // averaging
     acc: Option<Acc>,
+    metric: Option<Metric>,
     // counters
     items_drawn: u32,
     gpu_items: Rc<RefCell<u32>>,
@@ -514,6 +519,135 @@ struct Pyramid {
     views: Vec<wgpu::TextureView>,
     binds: Vec<wgpu::BindGroup>,
     whole: wgpu::TextureView,
+}
+
+/// Frame-to-frame change of the picture (tf_far_metric.wgsl), read back and posted to the
+/// run's folder as far_metric.json: per frame [frame, frames the camera stood still, sum and
+/// count over far-field pixels, sum and count over all pixels], sums in 1 / 65535 of full
+/// luminance.
+struct Metric {
+    pipeline: wgpu::ComputePipeline,
+    binds: [wgpu::BindGroup; 2],
+    sums: wgpu::Buffer,
+    rows: u32,
+    run: String,
+    waiting: Vec<(wgpu::Buffer, u32, u32)>,
+    free: Rc<RefCell<Vec<wgpu::Buffer>>>,
+    log: Rc<RefCell<Vec<[f64; 6]>>>,
+    posted: usize,
+}
+
+impl Metric {
+    fn new(ctx: &Ctx, depthbuf: &wgpu::Buffer, ids: &wgpu::Buffer, run: String) -> Self {
+        let d = &ctx.device;
+        let (w, h) = (ctx.targets.width, ctx.targets.height);
+        let views: Vec<wgpu::TextureView> = (0..2)
+            .map(|_| {
+                d.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("far metric history"),
+                    size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: wgpu::TextureFormat::Rgba16Float,
+                    usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                })
+                .create_view(&Default::default())
+            })
+            .collect();
+        let sums = d.create_buffer(&wgpu::BufferDescriptor { label: Some("far metric"), size: h as u64 * 16, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false });
+        let sampler = d.create_sampler(&wgpu::SamplerDescriptor { label: Some("far metric"), mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() });
+        let cs = wgpu::ShaderStages::COMPUTE;
+        let float = wgpu::TextureSampleType::Float { filterable: true };
+        let layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("far metric"),
+            entries: &[
+                uniform_entry(0, cs),
+                texture_entry(1, cs, float, wgpu::TextureViewDimension::D2),
+                storage_entry(2, cs, true),
+                storage_entry(3, cs, true),
+                texture_entry(4, cs, float, wgpu::TextureViewDimension::D2),
+                wgpu::BindGroupLayoutEntry { binding: 5, visibility: cs, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None },
+                wgpu::BindGroupLayoutEntry { binding: 6, visibility: cs, ty: wgpu::BindingType::StorageTexture { access: wgpu::StorageTextureAccess::WriteOnly, format: wgpu::TextureFormat::Rgba16Float, view_dimension: wgpu::TextureViewDimension::D2 }, count: None },
+                storage_entry(7, cs, false),
+            ],
+        });
+        let binds = std::array::from_fn(|k| {
+            d.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("far metric"),
+                layout: &layout,
+                entries: &[
+                    buf(0, &ctx.frame_buffer),
+                    tex(1, &ctx.targets.hdr_view),
+                    buf(2, depthbuf),
+                    buf(3, ids),
+                    tex(4, &views[k]),
+                    wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::Sampler(&sampler) },
+                    tex(6, &views[1 - k]),
+                    buf(7, &sums),
+                ],
+            })
+        });
+        let pl = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("far metric"), bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
+        let module = ctx.shader("far metric", include_str!("tf_far_metric.wgsl"));
+        let pipeline = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some("far metric"), layout: Some(&pl), module: &module, entry_point: Some("cs_metric"), compilation_options: Default::default(), cache: None });
+        Metric { pipeline, binds, sums, rows: h, run, waiting: Vec::new(), free: Default::default(), log: Default::default(), posted: 0 }
+    }
+
+    /// Map what earlier frames measured (their commands are in by now), and post the log now and then.
+    fn collect(&mut self) {
+        for (b, index, still) in self.waiting.drain(..) {
+            let (free, log, bb, rows) = (self.free.clone(), self.log.clone(), b.clone(), self.rows as usize);
+            b.slice(..).map_async(wgpu::MapMode::Read, move |res| {
+                if res.is_ok() {
+                    if let Ok(data) = bb.slice(..).get_mapped_range() {
+                        let v: &[u32] = bytemuck::cast_slice(&data[..rows * 16]);
+                        let mut t = [0f64; 4];
+                        for r in v.chunks_exact(4) {
+                            for k in 0..4 {
+                                t[k] += r[k] as f64;
+                            }
+                        }
+                        log.borrow_mut().push([index as f64, still as f64, t[0], t[1], t[2], t[3]]);
+                    }
+                    bb.unmap();
+                    free.borrow_mut().push(bb);
+                }
+            });
+        }
+        let n = self.log.borrow().len();
+        if n >= self.posted + 25 {
+            self.posted = n;
+            let body = format!("[{}]", self.log.borrow().iter().map(|r| format!("[{},{},{},{},{},{}]", r[0], r[1], r[2], r[3], r[4], r[5])).collect::<Vec<_>>().join(","));
+            post(&format!("/save/{}/far_metric.json", self.run), &body);
+        }
+    }
+
+    fn draw(&mut self, ctx: &Ctx, enc: &mut wgpu::CommandEncoder, frame: &FrameInfo) {
+        enc.clear_buffer(&self.sums, 0, None);
+        {
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("far metric"), timestamp_writes: None });
+            pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(0, &self.binds[frame.index as usize & 1], &[]);
+            pass.dispatch_workgroups(ctx.targets.width.div_ceil(8), ctx.targets.height.div_ceil(8), 1);
+        }
+        let b = self.free.borrow_mut().pop().unwrap_or_else(|| ctx.device.create_buffer(&wgpu::BufferDescriptor { label: Some("far metric readback"), size: self.rows as u64 * 16, usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false }));
+        enc.copy_buffer_to_buffer(&self.sums, 0, &b, 0, self.rows as u64 * 16);
+        self.waiting.push((b, frame.index, frame.still));
+    }
+}
+
+/// POST `body` to the harness's server (tools/serve.py /save/...).
+fn post(path: &str, body: &str) {
+    use wasm_bindgen::{JsCast, JsValue};
+    let g = js_sys::global();
+    let Ok(f) = js_sys::Reflect::get(&g, &JsValue::from_str("fetch")) else { return };
+    let Ok(f) = f.dyn_into::<js_sys::Function>() else { return };
+    let init = js_sys::Object::new();
+    let _ = js_sys::Reflect::set(&init, &JsValue::from_str("method"), &JsValue::from_str("POST"));
+    let _ = js_sys::Reflect::set(&init, &JsValue::from_str("body"), &JsValue::from_str(body));
+    let _ = f.call2(&g, &JsValue::from_str(path), &init);
 }
 
 struct Acc {
@@ -965,6 +1099,7 @@ impl Far {
         });
 
         let acc = (cfg.acc > 1).then(|| Acc::new(ctx));
+        let metric = cfg.metric.then(|| Metric::new(ctx, &depthbuf, &ids, query_value(&query, "run").unwrap_or_else(|| "far".into())));
         let sweep = cfg.rast.len() > 1;
         let sets = cfg
             .rast
@@ -1013,6 +1148,7 @@ impl Far {
             mid,
             pyramid,
             acc,
+            metric,
             items_drawn: 0,
             gpu_items: Rc::new(RefCell::new(0)),
             readback: Vec::new(),
@@ -1267,6 +1403,10 @@ impl Technique for Far {
             });
         }
 
+        if let Some(m) = &mut self.metric {
+            m.collect();
+        }
+
         // ---- this frame's numbers
         let seq = if cfg.acc > 1 { frame.still % cfg.acc } else { frame.index } % 1024;
         let jitter = if cfg.jitter { [halton(seq + 1, 2), halton(seq + 1, 3)] } else { [0.5, 0.5] };
@@ -1422,6 +1562,9 @@ impl Technique for Far {
         if let Some(a) = &self.acc {
             let k = if frame.still == 0 { 1 } else { frame.still % cfg.acc + 1 };
             a.draw(ctx, enc, 1.0 / k as f64);
+        }
+        if let Some(m) = &mut self.metric {
+            m.draw(ctx, enc, frame);
         }
     }
 
