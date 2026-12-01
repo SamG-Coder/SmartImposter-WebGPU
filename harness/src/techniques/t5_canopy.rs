@@ -117,41 +117,41 @@ impl Config {
 
 // ------------------------------------------------------------------------------ the tables
 
-const TABLES: &[u8] = include_bytes!("t5_canopy_tables.bin");
-const GOLIT: &[u8] = include_bytes!("t5_canopy_golit.bin");
+pub(crate) const TABLES: &[u8] = include_bytes!("t5_canopy_tables.bin");
+pub(crate) const GOLIT: &[u8] = include_bytes!("t5_canopy_golit.bin");
 
-fn f32s(b: &[u8], o: usize, n: usize) -> Vec<f32> {
+pub(crate) fn f32s(b: &[u8], o: usize, n: usize) -> Vec<f32> {
     b[o..o + n * 4].chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect()
 }
-fn u32_at(b: &[u8], o: usize) -> usize {
+pub(crate) fn u32_at(b: &[u8], o: usize) -> usize {
     u32::from_le_bytes(b[o..o + 4].try_into().unwrap()) as usize
 }
 
 /// A variant's crown, from web/canopy-study/crowns.py (at scale 1).
 #[derive(Clone, Copy, Debug, Default)]
-struct Crown {
-    a_top: f32,
-    a_side: f32,
-    h: f32,
-    b: f32,
-    r: f32,
+pub(crate) struct Crown {
+    pub(crate) a_top: f32,
+    pub(crate) a_side: f32,
+    pub(crate) h: f32,
+    pub(crate) b: f32,
+    pub(crate) r: f32,
     /// extinction inside the crown's spheroid (1/m): fitted so that the spheroid lets through from
     /// above what the atlas's coverage says
-    sigma: f32,
+    pub(crate) sigma: f32,
 }
 
-struct CrownTables {
-    crowns: Vec<Crown>,
-    nv: usize,
-    ns: usize,
-    na: usize,
-    sun_zen: Vec<f32>,
+pub(crate) struct CrownTables {
+    pub(crate) crowns: Vec<Crown>,
+    pub(crate) nv: usize,
+    pub(crate) ns: usize,
+    pub(crate) na: usize,
+    pub(crate) sun_zen: Vec<f32>,
     /// per variant: view table [nv][4], then direct [ns][nv][na][4]
-    view: Vec<Vec<f32>>,
-    direct: Vec<Vec<f32>>,
+    pub(crate) view: Vec<Vec<f32>>,
+    pub(crate) direct: Vec<Vec<f32>>,
 }
 
-fn parse_tables() -> CrownTables {
+pub(crate) fn parse_tables() -> CrownTables {
     let b = TABLES;
     assert!(&b[..4] == b"SICT", "t5_canopy_tables.bin");
     let (n, nv, ns, na) = (u32_at(b, 8), u32_at(b, 12), u32_at(b, 16), u32_at(b, 20));
@@ -187,7 +187,7 @@ fn parse_tables() -> CrownTables {
 }
 
 /// Where a value sits on an axis: the lower index and the fraction to the next.
-fn axis(values: &[f32], x: f32) -> (usize, f32) {
+pub(crate) fn axis(values: &[f32], x: f32) -> (usize, f32) {
     let mut i = 0;
     for k in 0..values.len() - 1 {
         if x >= values[k] {
@@ -243,18 +243,18 @@ struct VariantInfo {
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
-struct CanopyU {
-    map: [f32; 4],
-    hazel: [f32; 4],
-    dens: [f32; 4],
-    opt0: [f32; 4],
-    opt1: [f32; 4],
-    opt2: [f32; 4],
-    opt3: [f32; 4],
-    sun: [f32; 4],
-    tab: [f32; 4],
-    tab2: [f32; 4],
-    vars: [[f32; 8]; 16],
+pub(crate) struct CanopyU {
+    pub(crate) map: [f32; 4],
+    pub(crate) hazel: [f32; 4],
+    pub(crate) dens: [f32; 4],
+    pub(crate) opt0: [f32; 4],
+    pub(crate) opt1: [f32; 4],
+    pub(crate) opt2: [f32; 4],
+    pub(crate) opt3: [f32; 4],
+    pub(crate) sun: [f32; 4],
+    pub(crate) tab: [f32; 4],
+    pub(crate) tab2: [f32; 4],
+    pub(crate) vars: [[f32; 8]; 16],
 }
 
 const MAX_VARIANTS: usize = 64;
@@ -306,16 +306,16 @@ fn now() -> f64 {
 
 /// A height map: per texel [ground - base, canopy top over ground, canopy bottom over ground,
 /// extinction], row by row along z.
-struct HeightMap {
-    n: usize,
-    cell: f32,
-    data: Vec<[f32; 4]>,
-    top: f32,
+pub(crate) struct HeightMap {
+    pub(crate) n: usize,
+    pub(crate) cell: f32,
+    pub(crate) data: Vec<[f32; 4]>,
+    pub(crate) top: f32,
 }
 
 /// Splat the crowns of the trees that pass `take` into a height map of n x n texels of `cell`
 /// metres whose corner is at (origin, origin).
-fn build_height(world: &World, crowns: &[Crown], n: usize, origin: f32, cell: f32, base: f32, dense: f32, take: impl Fn(usize) -> bool) -> HeightMap {
+pub(crate) fn build_height(world: &World, crowns: &[Crown], n: usize, origin: f32, cell: f32, base: f32, dense: f32, take: impl Fn(usize) -> bool) -> HeightMap {
     let mut data = vec![[0.0f32; 4]; n * n];
     for j in 0..n {
         let z = origin + (j as f32 + 0.5) * cell;
@@ -381,7 +381,7 @@ fn build_height(world: &World, crowns: &[Crown], n: usize, origin: f32, cell: f3
     HeightMap { n, cell, data, top }
 }
 
-fn upload_rgba16(ctx: &Ctx, tex: &wgpu::Texture, level: u32, n: usize, data: &[[f32; 4]]) {
+pub(crate) fn upload_rgba16(ctx: &Ctx, tex: &wgpu::Texture, level: u32, n: usize, data: &[[f32; 4]]) {
     // (in bands: one write of hundreds of megabytes can fail in the browser)
     let rows = ((16usize << 20) / (n * 8)).max(1);
     let mut buf: Vec<u16> = Vec::with_capacity(rows * n * 4);
@@ -397,7 +397,7 @@ fn upload_rgba16(ctx: &Ctx, tex: &wgpu::Texture, level: u32, n: usize, data: &[[
     }
 }
 
-fn texture(ctx: &Ctx, label: &str, n: u32, levels: u32, format: wgpu::TextureFormat) -> wgpu::Texture {
+pub(crate) fn texture(ctx: &Ctx, label: &str, n: u32, levels: u32, format: wgpu::TextureFormat) -> wgpu::Texture {
     ctx.device.create_texture(&wgpu::TextureDescriptor {
         label: Some(label),
         size: wgpu::Extent3d { width: n, height: n, depth_or_array_layers: 1 },

@@ -20,7 +20,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 #[path = "shadows/build.rs"]
-mod build;
+pub(crate) mod build;
 #[path = "shadows/csm.rs"]
 mod csm;
 

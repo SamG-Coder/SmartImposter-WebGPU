@@ -459,6 +459,13 @@ struct RastSet {
 
 pub struct Far {
     cfg: Config,
+    /// (technique `forest`) leave the full-screen resolve out: the caller resolves into its own targets
+    pub(crate) skip_resolve: bool,
+    /// (technique `forest`) what its own resolve needs: the far field's layout, bind groups and shader constants
+    pub(crate) pl_draw: wgpu::PipelineLayout,
+    pub(crate) header: String,
+    /// per variant: whether it has far-field records
+    pub(crate) far_capable: Vec<bool>,
     // data
     tiles: Vec<TileInfo>,
     tile_side: u32,
@@ -466,16 +473,16 @@ pub struct Far {
     records: u32,
     record_bytes: u64,
     items_all: u32,
-    quant: [f32; 2],
+    pub(crate) quant: [f32; 2],
     pixel_angle: f32,
     build_ms: f64,
     order_ms: f64,
     height_error: f32,
     // GPU
     far_u: wgpu::Buffer,
-    bind0: wgpu::BindGroup,
+    pub(crate) bind0: wgpu::BindGroup,
     bind_raster: [wgpu::BindGroup; 4],
-    bind_draw: [wgpu::BindGroup; 3],
+    pub(crate) bind_draw: [wgpu::BindGroup; 3],
     bind_cull: wgpu::BindGroup,
     raster: wgpu::ComputePipeline,
     cull: Option<wgpu::ComputePipeline>,
@@ -690,8 +697,18 @@ fn tex(binding: u32, v: &wgpu::TextureView) -> wgpu::BindGroupEntry<'_> {
 
 impl Far {
     fn new(ctx: &Ctx, world: &World) -> Self {
+        Self::with_text(ctx, world, &query_value(&page_query(), "far").unwrap_or_default())
+    }
+
+    /// (technique `forest`) the handover size and band: crown frame width in pixels, half width as a fraction
+    pub(crate) fn handover(&self) -> [f32; 2] {
+        [self.cfg.hand, self.cfg.xf]
+    }
+
+    /// The far field with its settings given as the `far=` parameter's text.
+    pub(crate) fn with_text(ctx: &Ctx, world: &World, text: &str) -> Self {
         let query = page_query();
-        let cfg = Config::parse(&query_value(&query, "far").unwrap_or_default());
+        let cfg = Config::parse(text);
         let d = &ctx.device;
         let t_start = now();
         assert!(world.variants.len() <= MAX_VARIANTS);
@@ -1117,6 +1134,10 @@ impl Far {
             .collect();
 
         Far {
+            skip_resolve: false,
+            pl_draw,
+            header: head.clone(),
+            far_capable: far_capable.clone(),
             cfg,
             tiles,
             tile_side: side as u32,
@@ -1523,7 +1544,9 @@ impl Technique for Far {
                 enc.clear_buffer(&self.ids, 0, None);
                 raster_pass(enc, 0, &labels[0]);
                 raster_pass(enc, 1, &labels[1]);
-                resolve_pass(enc, 0, &labels[2]);
+                if !self.skip_resolve {
+                    resolve_pass(enc, 0, &labels[2]);
+                }
             }
             Rast::C2c => {
                 copy_depth(enc);

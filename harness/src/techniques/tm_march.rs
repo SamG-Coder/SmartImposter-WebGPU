@@ -365,7 +365,7 @@ fn bc4_block(b: &[u8]) -> [u8; 16] {
 /// per frame: u min, v min, u max, v max (0..1 of the frame), height min, height max (-1..1).
 /// Returns the table's rows (one per variant and level, 144 frames x 2 texels x 4 floats each)
 /// and each variant's first row.
-fn frame_bounds(world: &World) -> (Vec<f32>, Vec<u32>, u32) {
+pub(crate) fn frame_bounds(world: &World) -> (Vec<f32>, Vec<u32>, u32) {
     let mut rows: Vec<f32> = Vec::new();
     let mut first = Vec::new();
     let mut row_count = 0u32;
