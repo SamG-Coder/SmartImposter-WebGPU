@@ -123,8 +123,8 @@ fitted scale is a switch (`dense-1.1`) and was measured in RESULTS-canopy.md.
 
 ## 3. The geometric-optical model against the desktop
 
-**The stands.** Two flat pieces of the `1m` forest found by `stand.py`-style search over the
-scene file (slope 2.2% and 4.9%, height residual 1.1 and 1.5 m r.m.s.), counted over a 140 m
+**The stands.** Two flat pieces of the `1m` forest found by searching the scene file
+(100 m cells, a plane fitted to the terrain) (slope 2.2% and 4.9%, height residual 1.1 and 1.5 m r.m.s.), counted over a 140 m
 square in the middle (`stand_measure.py`; trees up to 25 m outside it count towards its density):
 
 | Stand | trees / ha | a_top | a_side | crown centre h | half height b | mix |
@@ -159,8 +159,8 @@ no fitting:
 |---|---|---|---|
 | Li-sparse `(1 + cos xi') / 2` | 0.349 | 0.83 | +0.337 |
 | Li-dense | 0.13 (of the pixel, k_c) | 0.51 | +0.10 |
-| opaque spheres, counted (`go_table.py`) | goes the wrong way: see below | | |
-| the atlas table, one crown alone (`crowns.py`) | 0.186 | 0.59 | +0.162 |
+| the atlas table, one crown alone (`crowns.py`) | 0.189 | 0.60 | +0.166 |
+| atlas table x (opaque spheres counted in the stand / alone) (`go_table.py`) | 0.226 | 0.82 | +0.213 |
 | **atlas table x exp(-0.39 x the sun's crossings), hotspot kept** | **0.091** | 0.38 | **-0.019** |
 
 - Li-sparse assumes a lit hemisphere of an opaque crown. The desktop's crowns are porous: the
@@ -192,8 +192,30 @@ and right to within a level back-lit (`stand_measure.py` prints all 28). That is
 share error as above (the table's crowns are lone crowns); with the stand term the brightness
 follows the lit share.
 
-**The WGSL function** (`canopy_go.wgsl`, through the technique's show mode, on the same views):
-see RESULTS-canopy.md row `c20` and `results/stand_wgsl.json`. [filled in below]
+**Two fits of the stand term, and why the technique uses the second.** k = 0.39 is what the
+desktop's *sun-visibility* counts want. In the *lit* picture of the benchmark stations it makes
+the far forest 7 to 18 levels too dark (RESULTS-canopy.md c09 to c12), while the lone-crown
+table alone (k = 0) is a few levels too bright (c08, c19). k = 0.15 (c17) gives the far bands'
+smallest error, level with drawing every tree. The two views disagree because the lit picture
+carries what debug 5 does not: the table's light is 20 to 60% brighter than the desktop's in
+front-lit views (above), its sky light and the leaves' transmission and sheen. Fitting one number
+to the picture absorbs the colour error into the stand term; that is a fit, not physics, and is
+said plainly in section 7.
+
+**The WGSL function** (`canopy_go.wgsl`, through the technique: the stand cameras drawn with no
+tree, `show-1`, so every ground pixel carries the model's four proportions; `stand_wgsl.py`,
+run `c22_wgsl_stand`, 28 views at sun 38 degrees, with the default k = 0.15):
+
+| WGSL model minus desktop count | mean error | worst | bias |
+|---|---|---|---|
+| sunlit crown | 0.053 | 0.21 | -0.042 |
+| shaded crown | 0.059 | 0.22 | -0.001 |
+| sunlit ground | 0.065 | 0.12 | +0.064 |
+| shaded ground | 0.033 | 0.07 | -0.021 |
+
+(The WGSL ground terms read the density map, smoothed over 7 to 14 m texels and with crowns
+taken at their stand mean, where the offline counts use the stand's exact sums: hence the +0.06
+on sunlit ground against +0.009 offline.)
 
 ## 4. Far shadows: a canopy height map with maximum mipmaps
 
@@ -275,8 +297,91 @@ shading pass with all of it is 0.4 to 0.9 ms at 1080p (RESULTS-canopy.md).
 
 ## 6. Where the model takes over from drawn trees
 
-[filled in below from the batch of runs c09 to c16]
+**How the two combine.** Trees are sorted within each of 28 x 28 tiles by a random rank; a tile
+draws the first share of its always-drawn trees that its nearest point keeps
+(`keep(d) = 1 - smoothstep(d0, d1, d)`, default 2.5 to 4.5 km; the desktop globe's curve,
+`4^-levels` beyond 2.4 km, is `thin-1`), and the vertex shader drops a tree whose rank is over the
+share kept at its own distance, so the density falls smoothly with no step at tile edges. The
+ground under them gets the model for the share left out: crown share `1 - gap(x (1 - keep))`,
+coloured by the stand's crowns, over the ground shaded by the model's sunlit-ground share. Kept
+trees and model add up because both are draws from the same stand: the drawn ones cover what
+they cover, the model fills the gaps with the expected cover of the dropped ones. The trees'
+own shadows on the ground come from the height map, which keeps every tree whether drawn or not.
+Plants with a draw distance (hazel, heather, grass) are not thinned; they fade as on the desktop
+and are not in the model (hazel's shadow is a separate, coarser map, on while it is drawn).
+
+**In crown pixels and distance.** A 15 to 20 m crown (r 2 to 5 m) is 3.4 to 8 pixels across at
+1 km, 1.4 to 3.4 at 2.5 km, 0.75 to 1.9 at 4.5 km (1080 rows, 60 degree field: 0.00097 rad a
+pixel). The takeover runs from about 2 pixels per crown to about 1:
+
+| Ramp | Change in the bands against the same picture unthinned (worst station, signed) | against the desktop, 2-4.5 / 4.5-12 km |
+|---|---|---|
+| 1.5 to 3 km (c11, k 0.39) | crowns 3 to 6 px replaced: visible as a lighter, smoother band on the ridge | 23.7/7.3 · 18.4/6.9 |
+| 2.5 to 4.5 km (c09, k 0.39; c17, k 0.15, default) | | 22.9/7.1 · 17.4/4.7 (c17) |
+| 4 to 7 km (c12, k 0.39) | | 23.7/8.8 · 18.8/7.6 |
+| the desktop globe's curve (c10, k 0.39) | | 23.8/8.7 · 18.8/7.5 |
+
+Against the unthinned picture of the same renderer the model's band is 6 to 25 levels of mean
+difference (bands.py, c09 against c03): the drawn trees are a texture of single crowns, the
+model a smooth mean, and that texture is what remains different, not the light (the signed bias
+is under 2 to 5 levels with k = 0.15 at 3 to 8 km). Where a crown is two pixels or more the
+texture is visible: **do not take over before about 2 pixels per crown (2.5 km here)**. Beyond
+one pixel per crown the desktop's own picture is noise around the mean and the model is as
+close to it as the drawn trees (4m) or closer (16m).
+
+**Recommendation, by distance** (for these trees, 1080p, 60 degrees; scale with crown size and
+resolution: the rule is pixels per crown):
+
+| Distance | Crown on screen | Primary visibility | Sun shadow |
+|---|---|---|---|
+| 0 to 1.2 km | over 4 px | drawn trees (another session's march or meshes) | traced near shadows (another session's grid); the height map is the fallback, right in mean, no dapple |
+| 1.2 to 2.5 km | 2 to 4 px | drawn trees | the height map (0.5 to 0.7 ms, any tree count) |
+| 2.5 to 4.5 km | 1 to 2 px | drawn trees thinned by rank, the geometric-optical model filling the rest | the height map for drawn crowns and ground; the model's lit share for crowns past 3 km |
+| beyond 4.5 km | under 1 px | the model alone, coloured from the atlas table | the model's sunlit-ground share |
 
 ## 7. What does not match, and what was not verified
 
-[filled in below]
+**Does not match the desktop:**
+
+- **Dapple.** The height map's shadows are right on average and soft at its 1.8 m texel scale;
+  the desktop's leaf-scale pattern of light and shade inside and under crowns is not there. In
+  the sun-visibility view this is 33 to 47 levels of mean difference with only 8 to 22 in tone.
+  Visible as flatter, softer crowns within about 1 km.
+- **Crowns' lit share is a fitted number.** The own-crown offset (a tenth of the crown width)
+  and the stand term (k = 0.15) are fitted to three shadow captures and to the benchmark
+  pictures respectively. The physically motivated fit (k = 0.39, from the sun-visibility counts)
+  makes the lit picture too dark; the difference is the crown colour table's own error
+  (20 to 60% too bright front-lit against the desktop's diffuse view), which the picture fit
+  absorbs.
+- **The hotspot of the crowns.** The desktop's crowns at the hotspot are 47 to 69% lit; an
+  opaque-crown model says 100%. The table (lone crown) carries the desktop's value; the
+  closed-form Li-sparse and Li-dense lit shares do not and are not used.
+- **Opaque-sphere mutual shading has the wrong sign** for the desktop's porous crowns (section
+  3); kept as `lit-3` for the record only.
+- **The texture of single crowns** between 2.5 and 4.5 km: drawn trees are a pattern, the model a
+  mean (section 6).
+- **The ground is the harness's stand-in** (env.wgsl's flat colours), reproduced in the
+  technique's shading pass so it can be shadowed. Every whole-picture number carries its error.
+- **SGGX** misses the crowns' area seen straight down by up to 31% (oak); grass patches are not
+  volumes at all.
+- **Beech stand**: the stand term leaves the closed beech stand 0.12 too lit in the counts (one
+  k does not serve 0.4 and 1.2 cover equally).
+
+**Not verified:**
+
+- Only the pack's sun (azimuth 35, elevation 38) in the benchmark pictures and the shadow
+  captures; the stand counts also cover 20 and 62 degrees, but the technique's table and fits
+  were not re-checked in pictures at those suns.
+- Only Edge 158 on this machine; GPU times shared the card with five other sessions (the lock
+  serialised runs, but caches and clocks were not controlled).
+- The camera path's pictures were timed, not compared.
+- The equations of Bruneton and Neyret 2012, Cook et al. 2007 and the SGGX paper's own text
+  were not read (PDFs or refusing pages; nothing downloaded). SGGX was checked numerically
+  instead; the Li-Strahler kernel against Montero et al. 2024's text.
+- The model was validated on two flat stands. On slopes the technique measures zenith angles
+  from the slope, which is the model's own assumption; not checked against desktop counts.
+- Thinning by rank differs from the desktop globe's per-pixel stochastic thinning. The desktop
+  forest scene (the reference) does not thin at all, so every comparison is against unthinned
+  trees, which is what the task asked for.
+- Snow, dryness and foliage looks: the scenes have none (every tree's dryness and look are 0),
+  so the table ignores them.

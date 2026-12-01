@@ -72,7 +72,7 @@ struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Config { shadow: 2.0, law: 0.0, hier: 1.0, res: 0.0, thin: 2.0, d0: 2500.0, d1: 4500.0, far: 2.0, lit: 4.0, col: 1.0, s0: 1200.0, s1: 3000.0, gnd: 1.0, show: 0.0, hazel: 1.0, dense: 1.0, own: 0.1, litk: 0.39 }
+        Config { shadow: 2.0, law: 0.0, hier: 1.0, res: 0.0, thin: 2.0, d0: 2500.0, d1: 4500.0, far: 2.0, lit: 4.0, col: 1.0, s0: 1200.0, s1: 3000.0, gnd: 1.0, show: 0.0, hazel: 1.0, dense: 1.0, own: 0.1, litk: 0.15 }
     }
 }
 
