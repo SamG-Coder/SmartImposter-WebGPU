@@ -162,6 +162,7 @@ struct MeshIn {
     @location(1) packed: vec4u,  // normal (octahedral x, y), flags (bit 7 leaf, bits 0..5 the leaf's number), cover
     @location(2) uv: vec2f,
     @location(3) inst: vec2u,    // the plant's slot in `trees`, the part in `parts`
+    @builtin(instance_index) index: u32,
 }
 
 struct MeshOut {
@@ -175,6 +176,7 @@ struct MeshOut {
     @location(6) @interpolate(flat) fade: f32,
     @location(7) @interpolate(flat) view_plant: vec3f, // unit vector from the plant's centre to the camera, plant space
     @location(8) @interpolate(flat) scale_dist: vec2f, // the plant's scale, the camera's distance to its centre
+    @location(9) @interpolate(flat) index: u32,        // the part instance's number in this frame's list
 }
 
 @vertex
@@ -203,6 +205,7 @@ fn vs_mesh(v: MeshIn) -> MeshOut {
     o.fade = tree.fade;
     o.view_plant = (to_cam / dist) * rot;
     o.scale_dist = vec2f(tree.scale, dist);
+    o.index = v.index;
     return o;
 }
 
@@ -375,6 +378,17 @@ fn fs_mesh(v: MeshOut) -> MeshFrag {
     let c = mesh_color(v);
     if (!mesh_kept(v, c.a, lod_tex, dx, dy)) { discard; }
     return MeshFrag(vec4f(c.rgb, 1.0));
+}
+
+// The visibility measurement (`occl=1`): which part instance a pixel of the finished frame shows.
+@fragment
+fn fs_mesh_id(v: MeshOut) -> @location(0) u32 {
+    let lod_tex = texture_level(v.uv);
+    let dx = dpdx(v.p_plant);
+    let dy = dpdy(v.p_plant);
+    let c = mesh_color(v);
+    if (!mesh_kept(v, c.a, lod_tex, dx, dy)) { discard; }
+    return v.index + 1u;
 }
 
 // The multisampled pass: opacity goes out as alpha, and alpha to coverage makes samples of it.
