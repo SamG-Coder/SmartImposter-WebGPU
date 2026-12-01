@@ -333,12 +333,23 @@ fn far_forest(world: vec3f, n: vec3f, view: vec3f, dropped: f32) -> Far {
     // reaches). Standing among others, the share that is lit changes by the ratio of the
     // counted lit share in the stand to that of a crown alone.
     var mutual = 1.0;
-    if (lit_mode > 0.5) {
+    if (lit_mode > 3.5) {
+        // porous crowns (fitted to the desktop's flat stands, web/canopy-study/REPORT.md): the
+        // lone crown's lit share times the chance the sun gets through the neighbours, except
+        // towards the hotspot, where the viewer sees what the sun sees
+        let x_sun = go_crossings(s.st, tan_s);
+        let ci = 1.0 / sqrt(1.0 + tan_s * tan_s);
+        let cv = 1.0 / sqrt(1.0 + tan_v * tan_v);
+        let cos_g = max(ci * cv + tan_s * ci * tan_v * cv * cos_phi, 0.0);
+        let w = 0.70 * pow(cos_g, 8.0);
+        mutual = exp(-cu.sun.w * x_sun) * (1.0 - w) + w;
+    } else if (lit_mode > 0.5) {
         var lit0 = g.alone_lit;
         if (lit_mode > 2.5) { lit0 = lit_counted(0.0, zen_p, phi); }
         mutual = clamp(lit / max(lit0, 0.05), 0.0, 2.5);
     }
     f.crown_lit = clamp(direct.a * mutual, 0.0, 1.0);
+    if (lit_mode > 3.5) { f.k = vec4f(g.crown * f.crown_lit, g.crown * (1.0 - f.crown_lit), g.k_g, 1.0 - g.crown - g.k_g); }
     f.colour = direct.rgb * mutual;
     f.ambient = amb;
     return f;
@@ -381,7 +392,10 @@ fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
         var sun_vis = 1.0;
         if (cu.opt0.x > 0.5) {
             // (the desktop starts its shadow ray 0.05 m + 0.0002 x distance towards the sun)
-            let o = world + L * (0.05 + t * 2e-4);
+            // (the desktop's shadow ray skips the tree's own instance: start this one past its own
+            // crown, which is in the height map too. Its spheroid is at most 2 r across.)
+            let own = 2.0 * info.b.x / max(length(L.xz), 0.25);
+            let o = world + L * (0.05 + t * 2e-4 + own * cu.opt3.w);
             let marched = canopy_march(o, L) * hazel_march(o, L, t);
             sun_vis = marched;
             let far = smoothstep(cu.opt2.z, cu.opt2.w, t);

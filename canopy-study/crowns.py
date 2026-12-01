@@ -94,7 +94,7 @@ class Variant:
         k = int(np.argmax((self.dirs.reshape(-1, 3) @ dd)))
         return k % self.n, k // self.n
 
-    def render(self, view, sun, bias_m):
+    def render(self, view, sun, bias_m, noise=0.0):
         """The crown seen from `view` (unit, tree space, towards the viewer) under the sun from
         `sun`: sums over the covered texels of the nearest baked view.
         Returns covered area, direct rgb (per unit sun colour), ambient rgb, diffuse-only direct,
@@ -126,11 +126,22 @@ class Variant:
         ty = np.clip((sv * self.fh).astype(int), 0, self.fh - 1)
         sdc = self.fr(self.dc, si, sj)[ty, tx]
         sd, sc = sdc[:, 0] * 2 - 1, sdc[:, 1]
-        below = inside & (sc > 0.02) & (sz <= sd)
-        layers = 1 + np.floor(np.maximum(sd - sz, 0.0) / LAYER)
-        # (impostor.rint: blocked when coverage > a threshold uniform in 0.03 .. 0.97)
+        # (impostor.rint: blocked when coverage > a threshold uniform in 0.03 .. 0.97; one test where
+        # the ray enters the baked surface and one more per LAYER of depth under it)
         block = np.clip((sc - 0.03) / 0.94, 0.0, 1.0)
-        sun_vis = np.where(below, (1.0 - block) ** layers, 1.0)
+        layers = 1 + np.floor(np.maximum(sd - sz, 0.0) / LAYER)
+        through = (1.0 - block) ** layers
+        # The point comes from one baked view and is tested against another: the two surfaces
+        # disagree by `noise` (r.m.s., in units of the plant's radius), so a point on the lit face
+        # is under the other view's surface part of the time. That, not geometry, is why the
+        # desktop's crowns are only about two thirds lit at the hotspot (REPORT.md).
+        if noise > 0:
+            from scipy.special import ndtr
+            p_below = ndtr((sd - sz) / noise)
+        else:
+            p_below = (sz <= sd).astype(float)
+        p_below = np.where(inside & (sc > 0.02), p_below, 0.0)
+        sun_vis = 1.0 - p_below + p_below * through
 
         # ---- common.wgsl shade_plant
         a = self.fr(self.alb, i, j)[m]
@@ -229,10 +240,11 @@ def main():
     ap.add_argument("--level", type=int, default=1, help="atlas level the measurements read (0 = full resolution)")
     ap.add_argument("--yaws", type=int, default=8, help="turns about the trunk averaged in the table")
     ap.add_argument("--bias-distance", type=float, default=2000.0, help="the desktop starts a shadow ray 0.05 m + 0.0002 x distance towards the sun: the distance the table is made for (m)")
+    ap.add_argument("--noise", type=float, default=0.0, help="disagreement between baked views' surfaces, r.m.s. in plant radii (fitted to the desktop: see REPORT.md)")
     a = ap.parse_args()
     pack = siweb.load_pack(a.pack)
     bias = 0.05 + 2e-4 * a.bias_distance
-    out = {"level": a.level, "yaws": a.yaws, "bias_m": bias, "variants": []}
+    out = {"level": a.level, "yaws": a.yaws, "bias_m": bias, "noise": a.noise, "variants": []}
     blob = bytearray()
     blob += b"SICT" + struct.pack("<5I", 1, len(pack["variants"]), len(VIEW_ZEN), len(SUN_ZEN), len(REL_AZ))
     blob += VIEW_ZEN.astype("<f4").tobytes() + SUN_ZEN.astype("<f4").tobytes() + REL_AZ.astype("<f4").tobytes()
@@ -267,7 +279,7 @@ def main():
                 for isun, ts in enumerate(SUN_ZEN):
                     for ia, az in enumerate(REL_AZ):
                         sun = np.array([np.sin(ts) * np.cos(psi + az), np.cos(ts), np.sin(ts) * np.sin(psi + az)])
-                        area, dr, am, df, lit = V.render(view, sun, bias)
+                        area, dr, am, df, lit = V.render(view, sun, bias, a.noise)
                         direct[isun, iv, ia, :3] += dr * area
                         direct[isun, iv, ia, 3] += lit * area
                         diffuse[isun, iv, ia, :3] += df * area

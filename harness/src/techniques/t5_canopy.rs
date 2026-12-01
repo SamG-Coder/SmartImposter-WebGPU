@@ -49,7 +49,7 @@ struct Config {
     d1: f32,
     /// the ground where trees are left out: 0 as the harness has it, 1 the desktop's flat tint, 2 the model
     far: f32,
-    /// sunlit share of the crowns: 0 all of it, 1 Li-sparse, 2 Li-dense, 3 the counted table
+    /// sunlit share of the crowns: 0 all of it, 1 Li-sparse, 2 Li-dense, 3 the counted table (opaque spheres), 4 porous crowns (fitted)
     lit: f32,
     /// crown colour: 0 one flat colour, 1 the table measured off the atlases
     col: f32,
@@ -64,11 +64,15 @@ struct Config {
     hazel: f32,
     /// scales the crowns' extinction (1 = fitted to the atlases' coverage from above)
     dense: f32,
+    /// 1: a plant's shadow ray starts past its own crown (the desktop skips the tree's own instance)
+    own: f32,
+    /// lit mode 4: the neighbours' extinction of sunlight per crown crossed (fitted: 0.39)
+    litk: f32,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Config { shadow: 2.0, law: 0.0, hier: 1.0, res: 0.0, thin: 2.0, d0: 2500.0, d1: 4500.0, far: 2.0, lit: 3.0, col: 1.0, s0: 1200.0, s1: 3000.0, gnd: 1.0, show: 0.0, hazel: 1.0, dense: 1.0 }
+        Config { shadow: 2.0, law: 0.0, hier: 1.0, res: 0.0, thin: 2.0, d0: 2500.0, d1: 4500.0, far: 2.0, lit: 4.0, col: 1.0, s0: 1200.0, s1: 3000.0, gnd: 1.0, show: 0.0, hazel: 1.0, dense: 1.0, own: 0.1, litk: 0.39 }
     }
 }
 
@@ -102,6 +106,8 @@ impl Config {
                 "show" => c.show = v,
                 "hazel" => c.hazel = v,
                 "dense" => c.dense = v,
+                "own" => c.own = v,
+                "litk" => c.litk = v,
                 _ => {}
             }
         }
@@ -602,9 +608,9 @@ impl Canopy {
         cu.opt0 = [cfg.shadow, 0.0, cfg.law, cfg.hier];
         cu.opt1 = [cfg.thin, cfg.d0, cfg.d1, cfg.far];
         cu.opt2 = [cfg.lit, cfg.col, cfg.s0, cfg.s1];
-        cu.opt3 = [cfg.gnd, cfg.show, cfg.hazel, 0.0];
+        cu.opt3 = [cfg.gnd, cfg.show, cfg.hazel, cfg.own];
         let lh = Vec3::new(sun.x, 0.0, sun.z).length().max(1e-5);
-        cu.sun = [lh / sun.y.max(1e-3), sun.x / lh, sun.z / lh, 0.0];
+        cu.sun = [lh / sun.y.max(1e-3), sun.x / lh, sun.z / lh, cfg.litk];
         cu.tab = [nv as f32, na as f32, lit_offset as f32, nvar as f32];
         cu.tab2 = [nc as f32, nv2 as f32, np as f32, 0.0];
         for v in 0..nvar {

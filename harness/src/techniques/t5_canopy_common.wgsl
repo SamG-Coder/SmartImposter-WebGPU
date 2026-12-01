@@ -13,9 +13,9 @@ struct CanopyU {
     dens: vec4f,  // x density map cell (m), y its resolution, z the stand's mean b / r, w highest canopy top (m, absolute)
     opt0: vec4f,  // x shadow: 0 none, 1 height field, 2 height field with crowns that let light through; y transmittance law; z its parameter; w 1 = descend the maximum mipmaps
     opt1: vec4f,  // x thinning: 0 none, 1 the desktop globe's curve, 2 a ramp; y, z the ramp's start and end (m); w far ground: 0 as the harness, 1 the desktop's flat tint, 2 the model
-    opt2: vec4f,  // x lit share of crowns: 0 all, 1 Li-sparse, 2 Li-dense, 3 counted table; y crown colour: 0 flat, 1 the atlas table; z, w where marched shadows hand over to the model (m)
+    opt2: vec4f,  // x lit share of crowns: 0 all, 1 Li-sparse, 2 Li-dense, 3 counted table, 4 porous fit; y crown colour: 0 flat, 1 the atlas table; z, w where marched shadows hand over to the model (m)
     opt3: vec4f,  // x ground shade: 0 the harness's, 1 the model's sky visibility; y show: 1 the four proportions, 2 the model's chart; z hazel shadows on; w spare
-    sun: vec4f,   // x tan of the sun's zenith angle, y, z the sun's horizontal direction (unit), w spare
+    sun: vec4f,   // x tan of the sun's zenith angle, y, z the sun's horizontal direction (unit), w lit mode 4's extinction per crown crossed
     tab: vec4f,   // tables: x view zenith steps, y azimuth steps, z offset of the lit table, w variants
     tab2: vec4f,  // lit table: x cover steps, y view steps, z azimuth steps, w spare
     vars: array<VarInfo, 16>,

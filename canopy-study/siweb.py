@@ -240,5 +240,5 @@ def tree_variants(pack):
 def save_json(name, obj):
     os.makedirs(OUT, exist_ok=True)
     path = os.path.join(OUT, name)
-    json.dump(obj, open(path, "w"), indent=1)
+    json.dump(obj, open(path, "w"), indent=1, default=float)
     return path
