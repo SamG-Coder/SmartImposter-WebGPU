@@ -786,7 +786,10 @@ impl Technique for March {
         let groups = cfg.slabs.max(1) as usize;
         let n = self.march_draws.len();
         // (group edges at equal ratios of distance: the near groups hide the most)
-        let edges: Vec<usize> = if groups > 1 && n > 1 {
+        let edges: Vec<usize> = if groups > 1 && n > 1 && cfg.order != 1 {
+            // (not nearest first: groups of equal counts)
+            (0..=groups).map(|g| g * n / groups).collect()
+        } else if groups > 1 && n > 1 {
             let (d0, d1) = (self.march_draws[0].near.max(CELL * 0.5), self.march_draws[n - 1].near.max(CELL));
             (0..=groups)
                 .map(|g| {
