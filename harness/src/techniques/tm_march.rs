@@ -30,7 +30,8 @@ pub const ENTRY: Entry = Entry {
 
 #[derive(Clone, Debug)]
 struct Config {
-    /// 0: the screen rectangle around the box's corners (4 vertices); 1: the box (36)
+    /// 0: a rectangle facing the camera (4 vertices); 1: the box (36 vertices); 2: the box for
+    /// the ground cells within `BOX_NEAR` of the camera and the rectangle beyond
     proxy: u32,
     /// draw only this variant (-1: all)
     only: i32,
@@ -38,7 +39,8 @@ struct Config {
     px: f32,
     /// the hand-over band, as a fraction of `px` either side of it (0: a hard switch)
     band: f32,
-    /// what draws the plants that are not marched: 0 nothing, 1 flat one-frame billboards
+    /// what draws the plants that are not marched: 0 nothing, 1 a flat picture of one frame,
+    /// 2 the same with one step of parallax
     far: u32,
     /// the mean of the frames since the camera stopped (as the desktop's still camera)
     acc: bool,
@@ -56,16 +58,18 @@ struct Config {
     bias: f32,
     /// 1 nearest first, 0 the quadtree's order, -1 farthest first
     order: i32,
+    /// diagnostics: clear the harness's sky and ground to black before the plants
+    black: bool,
 }
 
 impl Config {
     fn parse(text: &str) -> Self {
-        let mut c = Config { proxy: 0, only: -1, px: 0.0, band: 0.0, far: 0, acc: true, jitter: true, stochastic: true, skip: false, slabs: 0, count: false, bias: -0.75, order: 1 };
+        let mut c = Config { proxy: 2, only: -1, px: 0.0, band: 0.0, far: 0, acc: true, jitter: true, stochastic: true, skip: false, slabs: 0, count: false, bias: -0.75, order: 1, black: false };
         for item in text.split(',').filter(|s| !s.is_empty()) {
             let (k, v) = item.split_once(':').unwrap_or((item, "1"));
             let f = v.parse::<f32>().unwrap_or(0.0);
             match k {
-                "proxy" => c.proxy = if v == "box" { 1 } else { 0 },
+                "proxy" => c.proxy = match v { "box" => 1, "quad" => 0, _ => 2 },
                 "only" => c.only = f as i32,
                 "px" => c.px = f,
                 "band" => c.band = f,
@@ -78,6 +82,7 @@ impl Config {
                 "count" => c.count = f != 0.0,
                 "bias" => c.bias = f,
                 "order" => c.order = f as i32,
+                "black" => c.black = f != 0.0,
                 _ => web_sys::console::warn_1(&format!("march: unknown option {k}").into()),
             }
         }
@@ -100,7 +105,7 @@ fn shader_source(src: &str, cfg: &Config) -> String {
         "COUNT" => cfg.count,
         _ => false,
     };
-    let mut out = format!("const PROXY: u32 = {}u;\nconst STOCHASTIC: bool = {};\nconst LOD_BIAS: f32 = {:?};\n", cfg.proxy, cfg.stochastic, cfg.bias);
+    let mut out = format!("const PROXY: u32 = {}u;\nconst STOCHASTIC: bool = {};\nconst LOD_BIAS: f32 = {:?};\nconst FAR: u32 = {}u;\n", cfg.proxy, cfg.stochastic, cfg.bias, cfg.far);
     let mut keep = vec![true];
     for line in src.lines() {
         let t = line.trim();
@@ -178,6 +183,8 @@ const EMPTY: Node = Node { first: 0, count: 0, lo: Vec3::splat(f32::MAX), hi: Ve
 
 /// Side of the finest cell (m).
 const CELL: f32 = 128.0;
+/// Proxy 2: cells nearer than this are drawn as boxes (m).
+const BOX_NEAR: f32 = 192.0;
 
 fn morton(x: u32, z: u32) -> u32 {
     let spread = |v: u32| {
@@ -470,6 +477,9 @@ pub struct March {
     cfg: Config,
     forest: Forest,
     pipeline: wgpu::RenderPipeline,
+    far_pipeline: Option<wgpu::RenderPipeline>,
+    /// proxy 2: the boxes of the near cells (`pipeline` is then the rectangles')
+    box_pipeline: Option<wgpu::RenderPipeline>,
     bind: wgpu::BindGroup,
     instances: wgpu::Buffer,
     params: wgpu::Buffer,
@@ -491,6 +501,7 @@ pub struct March {
     counted: Rc<RefCell<[u32; 16]>>,
     count_pending: Option<wgpu::Buffer>,
     drawn: u32,
+    far_drawn: u32,
     passes: u32,
     bounds_ms: f64,
 }
@@ -626,36 +637,41 @@ impl March {
         let pl = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("march"), bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
         let module = ctx.shader("march", &shader_source(include_str!("tm_march.wgsl"), &cfg));
         let boxes = cfg.proxy == 1;
-        let pipeline = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("march"),
-            layout: Some(&pl),
-            vertex: wgpu::VertexState {
-                module: &module,
-                entry_point: Some("vs"),
-                compilation_options: Default::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: std::mem::size_of::<Instance>() as u64,
-                    step_mode: wgpu::VertexStepMode::Instance,
-                    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Uint32, 2 => Uint32, 3 => Snorm16x2],
-                })],
-            },
-            primitive: wgpu::PrimitiveState {
-                topology: if boxes { wgpu::PrimitiveTopology::TriangleList } else { wgpu::PrimitiveTopology::TriangleStrip },
-                front_face: wgpu::FrontFace::Ccw,
-                cull_mode: if boxes { Some(wgpu::Face::Front) } else { None },
-                ..Default::default()
-            },
-            depth_stencil: Some(ctx.depth_state()),
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &module,
-                entry_point: Some("fs"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState { format: HDR_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
+        let make = |label: &str, vs: &str, fs: &str, boxes: bool| {
+            d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&pl),
+                vertex: wgpu::VertexState {
+                    module: &module,
+                    entry_point: Some(vs),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(wgpu::VertexBufferLayout {
+                        array_stride: std::mem::size_of::<Instance>() as u64,
+                        step_mode: wgpu::VertexStepMode::Instance,
+                        attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Uint32, 2 => Uint32, 3 => Snorm16x2],
+                    })],
+                },
+                primitive: wgpu::PrimitiveState {
+                    topology: if boxes { wgpu::PrimitiveTopology::TriangleList } else { wgpu::PrimitiveTopology::TriangleStrip },
+                    front_face: wgpu::FrontFace::Ccw,
+                    cull_mode: if boxes { Some(wgpu::Face::Front) } else { None },
+                    ..Default::default()
+                },
+                depth_stencil: Some(ctx.depth_state()),
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &module,
+                    entry_point: Some(fs),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState { format: HDR_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let pipeline = make("march", if boxes { "vs_box" } else { "vs" }, "fs", boxes);
+        let box_pipeline = (cfg.proxy == 2).then(|| make("march boxes", "vs_box", "fs", true));
+        let far_pipeline = (cfg.far > 0).then(|| make("march far", "vs_far", "fs_far", false));
 
         // ---- accumulation
         let acc_tex = |label: &str| {
@@ -706,6 +722,8 @@ impl March {
             cfg,
             forest,
             pipeline,
+            far_pipeline,
+            box_pipeline,
             bind,
             instances,
             params,
@@ -723,6 +741,7 @@ impl March {
             counted: Rc::new(RefCell::new([0; 16])),
             count_pending: None,
             drawn: 0,
+            far_drawn: 0,
             passes: 0,
             bounds_ms,
         }
@@ -750,6 +769,17 @@ impl Technique for March {
         ctx.queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&MarchParams { jitter: [jitter[0], jitter[1], cfg.px, cfg.band], counts: [still, still, 0, 0] }));
         if cfg.count {
             ctx.queue.write_buffer(&self.counters, 0, &[0u8; 64]);
+        }
+
+        if cfg.black {
+            let _ = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("march black"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &ctx.targets.hdr_view, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store } })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment { view: &ctx.targets.depth_view, depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0.0), store: wgpu::StoreOp::Store }), stencil_ops: None }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
         }
 
         // ---- the marched plants, in groups: each sees the depth the earlier ones left
@@ -796,14 +826,40 @@ impl Technique for March {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &self.bind, &[]);
             pass.set_vertex_buffer(0, self.instances.slice(..));
+            // (nearest first: the near cells' boxes, then the rest as rectangles)
+            let mut boxes_now = None;
             for dr in run {
-                pass.draw(0..self.vertices, dr.first..dr.first + dr.count);
+                let as_box = self.box_pipeline.is_some() && dr.near < BOX_NEAR;
+                if boxes_now != Some(as_box) {
+                    pass.set_pipeline(if as_box { self.box_pipeline.as_ref().unwrap() } else { &self.pipeline });
+                    boxes_now = Some(as_box);
+                }
+                pass.draw(0..if as_box { 36 } else { self.vertices }, dr.first..dr.first + dr.count);
                 self.drawn += dr.count;
             }
             self.passes += 1;
+        }
+
+        // ---- the plants the march leaves to the far representation
+        self.far_drawn = 0;
+        if let Some(far) = &self.far_pipeline {
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("march far"),
+                color_attachments: &[Some(ctx.hdr_attachment())],
+                depth_stencil_attachment: Some(ctx.depth_attachment()),
+                timestamp_writes: ctx.timer.render("far"),
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(far);
+            pass.set_bind_group(0, &self.bind, &[]);
+            pass.set_vertex_buffer(0, self.instances.slice(..));
+            for dr in &self.far_draws {
+                pass.draw(0..4, dr.first..dr.first + dr.count);
+                self.far_drawn += dr.count;
+            }
         }
 
         // ---- the mean of the still frames, and that back into the frame's picture
@@ -877,7 +933,10 @@ impl Technique for March {
 
     fn stats(&self) -> Vec<(String, f64)> {
         let mut s = vec![
-            ("instances drawn".into(), self.drawn as f64),
+            ("instances drawn".into(), self.drawn as f64 + self.far_drawn as f64),
+            ("instances marched".into(), self.drawn as f64),
+            ("instances far".into(), self.far_drawn as f64),
+            ("march draws".into(), self.march_draws.len() as f64),
             ("plants in the scene".into(), self.forest.count as f64),
             ("draw calls".into(), self.march_draws.len() as f64 + self.far_draws.len() as f64),
             ("march passes".into(), self.passes as f64),
@@ -885,7 +944,7 @@ impl Technique for March {
         ];
         if self.cfg.count {
             let c = self.counted.borrow();
-            for (k, name) in ["fragments", "fragments in the box", "fragments marched", "hits", "depth reads", "march steps", "fragments hidden before the march"].iter().enumerate() {
+            for (k, name) in ["fragments", "fragments in the box", "fragments marched", "hits", "depth reads", "march steps", "fragments hidden before the march", "", "far fragments", "far hits"].iter().enumerate().filter(|x| !x.1.is_empty()) {
                 s.push((format!("count: {name}"), c[k] as f64));
             }
         }

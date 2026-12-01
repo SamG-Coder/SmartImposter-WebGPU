@@ -122,63 +122,83 @@ fn box_corner(vi: u32) -> vec3f {
     return c;
 }
 
-@vertex
-fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32, @location(0) pos: vec3f, @location(1) packed: u32, @location(2) data: u32, @location(3) tilt: vec2f) -> VsOut {
-    let vid = data & 0xFFu;
+struct PlantIn {
+    @builtin(vertex_index) vi: u32,
+    @builtin(instance_index) ii: u32,
+    @location(0) pos: vec3f,
+    @location(1) packed: u32,
+    @location(2) data: u32,
+    @location(3) tilt: vec2f,
+}
+
+// What both proxies share: the plant's frame for the fragment shader, and whether it is drawn
+// at all (clip.w = 0: not this band's plant, or beyond its draw distance).
+fn plant_out(p: PlantIn) -> VsOut {
+    let vid = p.data & 0xFFu;
     let info = variants[vid];
-    let pl = place(packed, tilt);
-    let rot = pl.rot;
-    let scale = pl.scale;
+    let pl = place(p.packed, p.tilt);
     let cam = frame.cam_pos.xyz;
-    let center_w = pos + rot * (info.center_radius.xyz * scale);
+    let center_w = p.pos + pl.rot * (info.center_radius.xyz * pl.scale);
     let dist = distance(cam, center_w);
-
     var o: VsOut;
-    o.origin = ((cam - pos) * rot) / scale;
-    o.x_axis = rot[0];
-    o.y_axis = rot[1];
-    o.z_axis = rot[2];
-    o.ids = vec3u(vid, data, ii);
-    let share = march_share(crown_px(info, scale, dist));
-    o.misc = vec4f(scale, dist, share, 0.0);
-
-    // not this band's plant, or beyond its draw distance: no triangles
+    o.origin = ((cam - p.pos) * pl.rot) / pl.scale;
+    o.x_axis = pl.rot[0];
+    o.y_axis = pl.rot[1];
+    o.z_axis = pl.rot[2];
+    o.ids = vec3u(vid, p.data, p.ii);
+    let share = march_share(crown_px(info, pl.scale, dist));
+    o.misc = vec4f(pl.scale, dist, share, 0.0);
     let cull = info.frame.z;
-    if (share <= 0.0 || (cull > 0.0 && dist >= cull)) {
+    o.clip = vec4f(0.0, 0.0, 0.0, select(1.0, 0.0, share <= 0.0 || (cull > 0.0 && dist >= cull)));
+    return o;
+}
+
+// The box itself, 36 vertices (its back faces: they are there whether the camera is in or out
+// of it).
+@vertex
+fn vs_box(p: PlantIn) -> VsOut {
+    var o = plant_out(p);
+    if (o.clip.w == 0.0) {
         o.clip = vec4f(2.0, 2.0, 2.0, 1.0);
         return o;
     }
+    let info = variants[o.ids.x];
+    let q = mix(info.bmin.xyz, info.bmax.xyz, box_corner(p.vi));
+    let rot = mat3x3f(o.x_axis, o.y_axis, o.z_axis);
+    o.clip = jittered(frame.view_proj * vec4f(p.pos + rot * (q * o.misc.x) - frame.cam_pos.xyz, 1.0));
+    return o;
+}
 
-    if (PROXY == 1u) {
-        // the box itself (its back faces: they are there whether the camera is in or out of it)
-        let p = mix(info.bmin.xyz, info.bmax.xyz, box_corner(vi));
-        o.clip = jittered(frame.view_proj * vec4f(pos + rot * (p * scale) - cam, 1.0));
+// A rectangle, 4 vertices: facing the camera through the box's centre, as wide and as high as
+// the box seen from there (the sum of its half sides along each of the rectangle's axes), grown
+// for the box's nearer half (perspective) and by a pixel for the offset rays. The whole screen
+// if the camera is in or close to the box. Cheaper per plant than the box, more fragments.
+@vertex
+fn vs(p: PlantIn) -> VsOut {
+    var o = plant_out(p);
+    if (o.clip.w == 0.0) {
+        o.clip = vec4f(2.0, 2.0, 2.0, 1.0);
         return o;
     }
-    // the rectangle on screen that holds the box's eight corners; the whole screen if the box
-    // reaches behind the camera
-    var lo = vec2f(1e9);
-    var hi = vec2f(-1e9);
-    var behind = false;
-    for (var k = 0u; k < 8u; k++) {
-        let c = vec3f(f32(k & 1u), f32((k >> 1u) & 1u), f32(k >> 2u));
-        let p = mix(info.bmin.xyz, info.bmax.xyz, c);
-        let q = frame.view_proj * vec4f(pos + rot * (p * scale) - cam, 1.0);
-        if (q.w < 0.05) { behind = true; }
-        let n = q.xy / max(q.w, 1e-6);
-        lo = min(lo, n);
-        hi = max(hi, n);
+    let info = variants[o.ids.x];
+    let scale = o.misc.x;
+    let corner = vec2f(f32(p.vi & 1u), f32(p.vi >> 1u)) * 2.0 - 1.0;
+    let half = 0.5 * (info.bmax.xyz - info.bmin.xyz);
+    let mid = 0.5 * (info.bmax.xyz + info.bmin.xyz);
+    let to_cam = o.origin - mid;           // plant space
+    let dist = length(to_cam);
+    let v = to_cam / dist;
+    let depth = dot(abs(v), half);
+    if (dist - depth < 0.3 * dist) {
+        o.clip = vec4f(corner, 0.5, 1.0);
+        return o;
     }
-    if (behind) {
-        lo = vec2f(-1.0);
-        hi = vec2f(1.0);
-    } else {
-        // (the offset rays reach half a pixel past the corners)
-        lo -= frame.size.zw;
-        hi += frame.size.zw;
-    }
-    let corner = vec2f(f32(vi & 1u), f32(vi >> 1u));
-    o.clip = vec4f(mix(lo, hi, corner), 0.5, 1.0);
+    let b = frame_basis(v);
+    let grow = dist / (dist - depth);
+    let ext = vec2f(dot(abs(b.r), half), dot(abs(b.u), half)) * grow + vec2f(1.5 * frame.cam_up.w * dist);
+    let q = mid + b.r * (corner.x * ext.x) + b.u * (corner.y * ext.y);
+    let rot = mat3x3f(o.x_axis, o.y_axis, o.z_axis);
+    o.clip = jittered(frame.view_proj * vec4f(p.pos + rot * (q * scale) - frame.cam_pos.xyz, 1.0));
     return o;
 }
 
@@ -432,5 +452,116 @@ fn fs(v: VsOut) -> FsOut {
         out.color = vec4f(fract(h.t / vec3f(1.0, 16.0, 256.0)), 1.0);
     }
     out.depth = depth_of(dir, h.t);
+    return out;
+}
+
+// ------------------------------------------------------- the far representation (a stand-in)
+// What takes over from the march below the hand-over size, so that hand-over experiments have a
+// whole picture to compare: the plant as a flat picture of one frame, picked by chance as the
+// march picks it, read where the ray meets the frame's plane through the plant's centre
+// (FAR == 2: read again where the ray meets the height found there, one step of parallax). Four
+// or five texture reads instead of the march's twenty to forty. Another session builds the real
+// far field (points); this is only the simplest thing that can stand next to the march.
+
+@vertex
+fn vs_far(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32, @location(0) pos: vec3f, @location(1) packed: u32, @location(2) data: u32, @location(3) tilt: vec2f) -> VsOut {
+    let vid = data & 0xFFu;
+    let info = variants[vid];
+    let pl = place(packed, tilt);
+    let rot = pl.rot;
+    let scale = pl.scale;
+    let cam = frame.cam_pos.xyz;
+    let center_w = pos + rot * (info.center_radius.xyz * scale);
+    let to_cam = cam - center_w;
+    let dist = length(to_cam);
+
+    var o: VsOut;
+    o.origin = ((cam - pos) * rot) / scale;
+    o.x_axis = rot[0];
+    o.y_axis = rot[1];
+    o.z_axis = rot[2];
+    o.ids = vec3u(vid, data, ii);
+    let share = march_share(crown_px(info, scale, dist));
+    o.misc = vec4f(scale, dist, share, 0.0);
+    let cull = info.frame.z;
+    let radius = info.center_radius.w * scale;
+    if (share >= 1.0 || (cull > 0.0 && dist >= cull) || dist < radius * 1.5) {
+        o.clip = vec4f(2.0, 2.0, 2.0, 1.0);
+        return o;
+    }
+    // a frame-sized rectangle through the centre, facing the camera, grown for the nearer half
+    // of the plant (perspective) and by a pixel for the offset rays
+    let v_plant = (to_cam / dist) * rot;
+    let b = frame_basis(v_plant);
+    let grow = dist / (dist - radius) + frame.cam_up.w * dist / (info.frame.x * scale);
+    let corner = (vec2f(f32(vi & 1u), f32(vi >> 1u)) * 2.0 - 1.0) * grow;
+    let p = info.center_radius.xyz + b.r * (corner.x * info.frame.x) + b.u * (corner.y * info.frame.y);
+    o.clip = jittered(frame.view_proj * vec4f(pos + rot * (p * scale) - cam, 1.0));
+    return o;
+}
+
+@fragment
+fn fs_far(v: VsOut) -> FsOut {
+    let info = variants[v.ids.x];
+    let px = vec2u(v.clip.xy);
+    let tree = v.ids.z;
+    let scale = v.misc.x;
+    let rot = mat3x3f(v.x_axis, v.y_axis, v.z_axis);
+    count(8u, 1u);
+    // the march's pixels of this plant are not ours (the same number decides in both shaders)
+    if (v.misc.z > 0.0 && lod_rand(px, tree, 7u) < v.misc.z) { discard; }
+    let xi = lod_rand(px, tree, 3u);
+    let cull = info.frame.z;
+    if (cull > 0.0 && xi >= 1.0 - smoothstep(cull * 0.8, cull, v.misc.y)) { discard; }
+
+    let dir = pixel_ray(v.clip.xy);
+    let o = v.origin;
+    let d = (dir * rot) / scale;
+    var m: Ctx;
+    m.layer = i32(info.res.z);
+    m.n = info.atlas.z;
+    m.res = info.res.xy;
+    m.uv_scale = info.atlas.xy;
+    let texel = 2.0 * info.frame.x * scale / m.res.x;
+    m.lod = clamp(log2(max(v.misc.y * frame.cam_up.w / texel, 1e-6)) + LOD_BIAS, 0.0, info.atlas.w - 1.0);
+    m.march_lod = floor(m.lod + 0.5);
+    m.thr = mix(0.03, 0.97, rnd01(hash2(px) ^ pcg(mp.counts.x * 7919u + tree * 104729u)));
+    if (!STOCHASTIC) { m.thr = 0.5; }
+
+    let cell = pick_frame(m.n, -normalize(d), xi);
+    let f = frame_dir(cell, m.n);
+    let b = frame_basis(f);
+    let s = 0.5 / info.frame.xy;
+    let radius = info.center_radius.w;
+    let q0 = o - info.center_radius.xyz;
+    let A = vec3f(dot(q0, b.r) * s.x + 0.5, dot(q0, b.u) * s.y + 0.5, dot(q0, f) / radius);
+    let B = vec3f(dot(d, b.r) * s.x, dot(d, b.u) * s.y, min(dot(d, f) / radius, -1e-6));
+    var t = -A.z / B.z;
+    var uv = A.xy + B.xy * t;
+    if (FAR == 2u) {
+        if (!in_frame(uv)) { discard; }
+        let h0 = textureSampleLevel(atlas_depth, atlas_sampler, atlas_uv(m, cell, uv), m.layer, m.march_lod).r * 2.0 - 1.0;
+        t = (h0 - A.z) / B.z;
+        uv = A.xy + B.xy * t;
+    }
+    if (!in_frame(uv)) { discard; }
+    let dz = textureSampleLevel(atlas_depth, atlas_sampler, atlas_uv(m, cell, uv), m.layer, m.march_lod).rg;
+    if (dz.y <= max(m.thr, 0.02)) { discard; }
+    count(9u, 1u);
+    t = max((dz.x * 2.0 - 1.0 - A.z) / B.z, 0.0);
+
+    let auv = atlas_uv(m, cell, uv);
+    var tx: Texel;
+    tx.albedo_ao = textureSampleLevel(atlas_albedo, atlas_sampler, auv, m.layer, m.lod);
+    tx.normal = normalize(rot * oct_decode(textureSampleLevel(atlas_normal, atlas_sampler, auv, m.layer, m.lod).rg * 2.0 - 1.0));
+    tx.vis = textureSampleLevel(atlas_vis, atlas_sampler, auv, m.layer, clamp(m.lod - 1.0, 0.0, max(info.atlas.w - 2.0, 0.0)));
+    var look: PlantLook;
+    look.seed = (v.ids.y >> 8u) & 0x1FFFu;
+    look.dry = f32((v.ids.y >> 21u) & 15u) / 15.0;
+    look.species_class = info.frame.w;
+    look.trans = info.trans.rgb;
+    var out: FsOut;
+    out.color = vec4f(shade_plant(frame, tx, look, 1.0, dir, t), 1.0);
+    out.depth = depth_of(dir, t);
     return out;
 }
