@@ -715,6 +715,24 @@ fn continue_view(d: vec3f, t_from: f32, skip: u32, reach: f32) -> vec4f {
     return vec4f(o + d * best, 1.0);
 }
 
+// The terrain's own shadow (the desktop's shadow ray meets the ground's triangles too): the ray
+// to the sun stepped against the height field, steps growing with distance (2 m, then 3% of
+// the distance), with a bisection at the first step under the ground. Ends above the highest
+// ground. 1: lit, 0: behind a hill.
+fn terrain_vis(o: vec3f) -> f32 {
+    let L = frame.sun_dir.xyz;
+    var t_prev = 0.0;
+    var t = 2.0;
+    for (var i = 0; i < 160; i++) {
+        let p = o + L * t;
+        if (p.y > P.opt.y || t > 30000.0) { return 1.0; }
+        if (p.y < ground_height(p.xz)) { return 0.0; }
+        t_prev = t;
+        t += max(2.0, t * 0.03);
+    }
+    return 1.0;
+}
+
 struct Lit {
     @location(0) colour: vec4f,
     @location(1) shadow: vec4f, // x the share of the sun that reaches the pixel, kept for the next frame
@@ -784,6 +802,7 @@ fn fs(@builtin(position) fc: vec4f) -> Lit {
                 if (abs(slant) > 0.05 * length(dir_j)) { at = frame.cam_pos.xyz + dir_j * (dot(rel, n) / slant); }
                 let so = at + n * (min(0.003, t * 2e-3) + t * 1.5e-4 + 1.5e-5);
                 sun = sun_visibility(so, t);
+                if (OPT_TERRAIN && sun > 0.0) { sun *= terrain_vis(so); }
                 if (OPT_ACC && still > 0u) { sun = mix(old, sun, 1.0 / f32(still + 1u)); }
             }
         }
@@ -854,6 +873,7 @@ fn fs(@builtin(position) fc: vec4f) -> Lit {
                 sun = sun_visibility(so, t);
                 // (experiment: a pixel whose plant the desktop's ray would have passed through
                 // shows what is behind it there; OPT_MISS 1 calls that dark, 2 leaves the frame out)
+                if (OPT_TERRAIN && sun > 0.0) { sun *= terrain_vis(so); }
                 if (n_missed == 1u && OPT_MISS == 1u) { sun = 0.0; }
                 if (n_missed == 1u && OPT_MISS == 2u && still > 0u) { sun = old; }
                 if (OPT_ACC && still > 0u) { sun = mix(old, sun, 1.0 / f32(still + 1u)); }
