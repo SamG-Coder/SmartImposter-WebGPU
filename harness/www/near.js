@@ -158,6 +158,11 @@ async function converge(ctx, label, k) {
 function moveCams(ctx) {
   const { h, pack } = ctx;
   const move = q.get("move") ?? "dolly", frames = Number(q.get("frames") ?? 240), step = Number(q.get("step") ?? 0.02);
+  if (move === "band") {
+    // the camera stands; the mesh distance sweeps from lod0 to lod1 (motion() sets it per frame)
+    const st = pack.stations.find((s) => s.name === (q.get("from") ?? "floor")) ?? pack.stations[0];
+    return Array(frames).fill([...st.cam]);
+  }
   if (move === "path") {
     const a = Number(q.get("a") ?? 0);
     return pack.path.slice(a, a + frames);
@@ -188,9 +193,25 @@ async function motion(ctx, label, k) {
   // settle at the first camera, then one moving frame's worth of history
   for (let i = 0; i < 40; i++) await frame(ctx, cams[0]);
   let prev = null;
-  const diff = [], changed = [], mesh = [], gather = [], interval = [];
+  const diff = [], changed = [], mesh = [], gather = [], interval = [], tone = [];
+  const band = (q.get("move") ?? "dolly") === "band";
+  const lod0 = Number(q.get("lod0") ?? 30), lod1 = Number(q.get("lod1") ?? 70);
+  // a frame shrunk 16 x 16: what a pop changes and pixel noise does not
+  const TW = Math.floor(w / 16), TH = Math.floor(hgt / 16);
+  const shrink = (px) => {
+    const o = new Float32Array(TW * TH * 3);
+    for (let y = 0; y < TH * 16; y++) for (let x = 0; x < TW * 16; x++) {
+      const i = (y * w + x) * 4, j = (Math.floor(y / 16) * TW + Math.floor(x / 16)) * 3;
+      o[j] += px[i]; o[j + 1] += px[i + 1]; o[j + 2] += px[i + 2];
+    }
+    for (let j = 0; j < o.length; j++) o[j] /= 256;
+    return o;
+  };
+  let prevT = null;
   let worst = { d: -1 }, t0 = performance.now();
+  if (band) { near_set("lod", String(lod0)); for (let i = 0; i < 40; i++) await frame(ctx, cams[0]); }
   for (let f = 0; f < cams.length; f++) {
+    if (band) near_set("lod", String(lod0 + (lod1 - lod0) * f / Math.max(cams.length - 1, 1)));
     await frame(ctx, cams[f]);
     const t1 = performance.now();
     interval.push(t1 - t0);
@@ -207,6 +228,13 @@ async function motion(ctx, label, k) {
       changed.push(c / (w * hgt));
       if (d > worst.d) worst = { d, f, a: prev, b: px };
     }
+    const T = shrink(px);
+    if (prevT) {
+      let s = 0, m = 0;
+      for (let j = 0; j < T.length; j++) { const d = Math.abs(T[j] - prevT[j]); s += d; if (d > m) m = d; }
+      tone.push({ mean: s / T.length, max: m });
+    }
+    prevT = T;
     const st = JSON.parse(near_stats());
     mesh.push(st["mesh triangles"]);
     gather.push(st["gather ms"]);
@@ -242,7 +270,12 @@ async function motion(ctx, label, k) {
     changed_pixels_median: [...changed].sort((a, b) => a - b)[Math.floor(changed.length / 2)],
     last_moving_frame_against_held: lag,
     mesh_triangles_mean: mean(mesh), mesh_triangles_max: Math.max(...mesh), gather_ms_mean: mean(gather), gather_ms_max: Math.max(...gather),
-    frame_diff: diff, mesh_triangles: mesh,
+    // the same between the frames shrunk 16 x 16: mean, and the largest single 16 x 16 block
+    tone_diff_median: [...tone.map((t) => t.mean)].sort((a, b) => a - b)[Math.floor(tone.length / 2)],
+    tone_diff_max: Math.max(...tone.map((t) => t.mean)),
+    block_max_median: [...tone.map((t) => t.max)].sort((a, b) => a - b)[Math.floor(tone.length / 2)],
+    block_max: Math.max(...tone.map((t) => t.max)),
+    frame_diff: diff, mesh_triangles: mesh, tone_mean: tone.map((t) => t.mean), block_max_per_frame: tone.map((t) => t.max),
   };
 }
 

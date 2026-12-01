@@ -106,6 +106,7 @@ def main():
         else:
             print(f"    frame to frame: median {res['frame_diff_median']:.3f}  p95 {res['frame_diff_p95']:.3f}  max {res['frame_diff_max']:.3f} (frame {res['frame_diff_max_at']})  pop {res['pop']:.3f}  changed pixels {res['changed_pixels_median'] * 100:.2f}%"
                   f"   last moving against held {res['last_moving_frame_against_held']}")
+            print(f"    shrunk 16x: frame to frame median {res['tone_diff_median']:.3f} max {res['tone_diff_max']:.3f}; largest block median {res['block_max_median']:.2f} max {res['block_max']:.2f} levels")
             print(f"    mesh triangles mean {res['mesh_triangles_mean'] / 1e6:.1f} M max {res['mesh_triangles_max'] / 1e6:.1f} M   gather CPU mean {res['gather_ms_mean']:.2f} ms max {res['gather_ms_max']:.2f} ms")
     print("results:", out_dir)
 

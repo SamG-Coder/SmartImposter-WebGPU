@@ -249,15 +249,20 @@ def pack_vertices(pos, nrm, uv, flag, cover):
 
 
 def nt_mean_blue(species_json):
-    """Mean blue of the species' foliage NT map (its translucency), as the desktop takes it."""
+    """Mean blue of the species' foliage NT map (its translucency) over the texels that are
+    opaque in the colour map, all of them if that has no alpha: as the desktop takes it
+    (src/textures.rs stats)."""
     try:
         from PIL import Image
         Image.MAX_IMAGE_PIXELS = None
         tex = json.load(open(species_json))["textures"]
-        nt = np.asarray(Image.open(tex["foliage_nt"]).convert("RGBA").resize((512, 512), Image.BOX), np.float32)
-        ca = np.asarray(Image.open(tex["foliage_ca"]).convert("RGBA").resize((512, 512), Image.BOX), np.float32)
-        mask = ca[..., 3] > 128
-        b = nt[..., 2][mask] if mask.any() else nt[..., 2]
+        # (every second texel; no resize: Pillow weights colour by alpha when it shrinks RGBA)
+        nt = np.asarray(Image.open(tex["foliage_nt"]).convert("RGBA"))[::2, ::2, 2]
+        ca = np.asarray(Image.open(tex["foliage_ca"]).convert("RGBA"))[::2, ::2, 3]
+        if ca.shape != nt.shape:
+            return float(nt.mean() / 255.0) or 0.33
+        mask = ca > 128
+        b = nt[mask] if mask.any() else nt
         return float(b.mean() / 255.0) or 0.33  # (an empty map: the desktop's fallback)
     except Exception as e:  # (no source textures: the desktop's fallback)
         print("   (no translucency statistics:", e, ")")

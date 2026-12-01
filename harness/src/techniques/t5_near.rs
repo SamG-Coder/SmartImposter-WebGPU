@@ -94,6 +94,10 @@ pub struct Settings {
     pub seed: bool,
     /// `level=-1`: force one level for every part (a debug switch)
     pub level: i32,
+    /// `occl=1`: a measurement, not a technique: after the frame, every mesh part drawn is drawn
+    /// again with an occlusion query against the finished depth, to count the parts (and their
+    /// triangles) that show at all. Adds a pass; never in a timed run.
+    pub occl: bool,
     /// set by `near_set("reset", ..)`: forget the temporal history at the next frame
     pub reset: bool,
 }
@@ -123,6 +127,7 @@ impl Settings {
             bias: num("bias", 0.0),
             seed: flag("seed", true),
             level: num("level", -1.0) as i32,
+            occl: flag("occl", false),
             reset: false,
         };
         if let Some(v) = get("leaf") {
@@ -172,6 +177,7 @@ impl Settings {
             "bias" => self.bias = f,
             "seed" => self.seed = b,
             "level" => self.level = f as i32,
+            "occl" => self.occl = b,
             "reset" => self.reset = true,
             _ => return false,
         }
@@ -476,6 +482,37 @@ pub struct Near {
     stat: Vec<(String, f64)>,
     load_ms: f64,
     mesh_megabytes: f64,
+    occl_pipeline: wgpu::RenderPipeline,
+    /// (parts tested, parts seen, triangles tested, triangles seen) of the last measurement read back
+    occl_result: Rc<RefCell<[f64; 4]>>,
+    occl_busy: Rc<std::cell::Cell<bool>>,
+}
+
+/// A one-shot channel for a map callback (no extra crate): the sender and an awaitable receiver.
+fn futures_channel_lite() -> (impl FnOnce(bool), impl std::future::Future<Output = bool>) {
+    let cell: Rc<RefCell<(Option<bool>, Option<std::task::Waker>)>> = Rc::new(RefCell::new((None, None)));
+    let c2 = cell.clone();
+    let tx = move |v: bool| {
+        let w = {
+            let mut b = c2.borrow_mut();
+            b.0 = Some(v);
+            b.1.take()
+        };
+        if let Some(w) = w {
+            w.wake();
+        }
+    };
+    let rx = std::future::poll_fn(move |cx| {
+        let mut b = cell.borrow_mut();
+        match b.0 {
+            Some(v) => std::task::Poll::Ready(v),
+            None => {
+                b.1 = Some(cx.waker().clone());
+                std::task::Poll::Pending
+            }
+        }
+    });
+    (tx, rx)
 }
 
 fn now() -> f64 {
@@ -769,6 +806,17 @@ impl Near {
             })
         };
         let mesh_pipeline = mesh(1, "fs_mesh");
+        let occl_pipeline = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("near occlusion measurement"),
+            layout: Some(&pl_mesh),
+            vertex: wgpu::VertexState { module: &module, entry_point: Some("vs_mesh"), compilation_options: Default::default(), buffers: &mesh_buffers },
+            primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
+            depth_stencil: Some(wgpu::DepthStencilState { depth_write_enabled: Some(false), depth_compare: Some(wgpu::CompareFunction::GreaterEqual), ..ctx.depth_state() }),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some("fs_mesh"), compilation_options: Default::default(), targets: &[Some(wgpu::ColorTargetState { format: HDR_FORMAT, blend: None, write_mask: wgpu::ColorWrites::empty() })] }),
+            multiview_mask: None,
+            cache: None,
+        });
 
         // ---- the multisampled mesh pass (leaf mode: alpha to coverage)
         let (w, h) = (ctx.targets.width, ctx.targets.height);
@@ -860,6 +908,9 @@ impl Near {
             stat: Vec::new(),
             load_ms,
             mesh_megabytes: mesh_bytes as f64 / 1e6,
+            occl_pipeline,
+            occl_result: Rc::new(RefCell::new([0.0; 4])),
+            occl_busy: Rc::new(std::cell::Cell::new(false)),
         }
     }
 
@@ -969,6 +1020,68 @@ impl Near {
             let args: Vec<DrawArgs> = self.draws.iter().map(|d| d.1).collect();
             ctx.queue.write_buffer(&self.indirect, 0, bytemuck::cast_slice(&args));
         }
+    }
+
+    /// Every part instance drawn this frame, drawn again one by one with an occlusion query
+    /// against the frame's finished depth (equal depth passes: the part is what the pixel shows).
+    fn measure_occlusion(&self, ctx: &Ctx, enc: &mut wgpu::CommandEncoder) {
+        let n = self.sorted.len().min(65536) as u32;
+        let d = &ctx.device;
+        let set = d.create_query_set(&wgpu::QuerySetDescriptor { label: Some("near occlusion"), ty: wgpu::QueryType::Occlusion, count: n });
+        let resolve = d.create_buffer(&wgpu::BufferDescriptor { label: Some("near occlusion resolve"), size: n as u64 * 8, usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false });
+        let read = d.create_buffer(&wgpu::BufferDescriptor { label: Some("near occlusion read"), size: n as u64 * 8, usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        let mut tris = Vec::with_capacity(n as usize);
+        {
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("near occlusion measurement"),
+                color_attachments: &[Some(ctx.hdr_attachment())],
+                depth_stencil_attachment: Some(ctx.depth_attachment()),
+                timestamp_writes: None,
+                occlusion_query_set: Some(&set),
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&self.occl_pipeline);
+            pass.set_bind_group(0, &self.bind, &[]);
+            pass.set_vertex_buffer(1, self.part_inst.slice(..));
+            let mut q = 0u32;
+            'all: for (variant, a) in &self.draws {
+                let vm = self.meshes[*variant as usize].as_ref().unwrap();
+                pass.set_vertex_buffer(0, vm.vertices.slice(..));
+                pass.set_index_buffer(vm.indices.slice(..), wgpu::IndexFormat::Uint32);
+                pass.set_bind_group(1, &vm.textures, &[]);
+                for i in a.first_instance..a.first_instance + a.instance_count {
+                    if q >= n {
+                        break 'all;
+                    }
+                    pass.begin_occlusion_query(q);
+                    pass.draw_indexed(a.first_index..a.first_index + a.index_count, a.base_vertex, i..i + 1);
+                    pass.end_occlusion_query();
+                    tris.push(a.index_count as f64 / 3.0);
+                    q += 1;
+                }
+            }
+        }
+        let q = tris.len() as u32;
+        enc.resolve_query_set(&set, 0..q, &resolve, 0);
+        enc.copy_buffer_to_buffer(&resolve, 0, &read, 0, q as u64 * 8);
+        // (mapped once the frame is submitted: the callback runs after the GPU is done)
+        let (result, busy, r) = (self.occl_result.clone(), self.occl_busy.clone(), read.clone());
+        busy.set(true);
+        wasm_bindgen_futures::spawn_local(async move {
+            let (tx, rx) = futures_channel_lite();
+            r.slice(..q as u64 * 8).map_async(wgpu::MapMode::Read, move |res| tx(res.is_ok()));
+            if rx.await {
+                let data = r.slice(..q as u64 * 8).get_mapped_range().unwrap();
+                let samples: Vec<u64> = data.chunks_exact(8).map(|c| u64::from_le_bytes(c.try_into().unwrap())).collect();
+                let seen: Vec<bool> = samples.iter().map(|&v| v > 0).collect();
+                let tri_seen: f64 = tris.iter().zip(&seen).filter(|x| *x.1).map(|x| *x.0).sum();
+                *result.borrow_mut() = [q as f64, seen.iter().filter(|&&b| b).count() as f64, tris.iter().sum(), tri_seen];
+                drop(data);
+                r.unmap();
+            }
+            busy.set(false);
+        });
+        drop(set);
     }
 
     fn draw_meshes(&self, pass: &mut wgpu::RenderPass, s: &Settings) {
@@ -1090,6 +1203,9 @@ impl Technique for Near {
             pass.set_vertex_buffer(0, self.instances.slice(..));
             pass.draw(0..4, 0..self.plant_count);
         }
+        if s.occl && s.meshes && !self.sorted.is_empty() && !self.occl_busy.get() {
+            self.measure_occlusion(ctx, enc);
+        }
         self.temporal.resolve(ctx, frame, enc);
 
         let triangles: f64 = self.draws.iter().map(|d| d.1.index_count as f64 / 3.0 * d.1.instance_count as f64).sum();
@@ -1102,6 +1218,10 @@ impl Technique for Near {
             ("mesh megabytes".into(), self.mesh_megabytes),
             ("near load ms".into(), self.load_ms),
             ("gather ms".into(), gather_ms),
+            ("occlusion parts tested".into(), self.occl_result.borrow()[0]),
+            ("occlusion parts seen".into(), self.occl_result.borrow()[1]),
+            ("occlusion triangles tested".into(), self.occl_result.borrow()[2]),
+            ("occlusion triangles seen".into(), self.occl_result.borrow()[3]),
         ];
         *self.shared.stats.borrow_mut() = self.stat.clone();
     }
