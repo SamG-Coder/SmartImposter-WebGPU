@@ -108,6 +108,8 @@ pub struct Opts {
     pub leaf: u32,
     /// "cpu" (in WASM, once) or "gpu" (a compute pass, every frame)
     pub build: String,
+    /// with `build=gpu`: the grid is a square of this side around the camera (0: the whole forest)
+    pub window: f32,
     pub cascades: u32,
     pub csm_size: u32,
     pub csm_far: f32,
@@ -129,17 +131,18 @@ impl Opts {
             ns: (num("ns", 16.0) as u32).clamp(1, 32),
             frames3: num("f3", 0.0) > 0.5,
             project: num("proj", 0.0) as u32,
-            acc: num("acc", 0.0) > 0.5,
+            acc: num("acc", 1.0) > 0.5,
             dist: num("dist", 1e9),
             tmax: num("tmax", 1e4),
             count: num("count", 0.0) > 0.5,
             hbyte: num("hbyte", 1.0) > 0.5,
             jitter: num("jit", 1.0) > 0.5,
             miss: num("miss", 0.0) as u32,
-            pos: num("pos", if num("acc", 0.0) > 0.5 { 2.0 } else { 1.0 }) as u32,
+            pos: num("pos", if num("acc", 1.0) > 0.5 { 2.0 } else { 1.0 }) as u32,
             start: num("start", -1.0) as i32,
             leaf: (num("leaf", 4.0) as u32).clamp(1, 31),
             build: get("build").unwrap_or_else(|| "cpu".into()),
+            window: num("window", 0.0),
             cascades: (num("cascades", 4.0) as u32).clamp(1, 4),
             csm_size: (num("csmsize", 4096.0) as u32).clamp(256, 8192),
             csm_far: num("csmfar", 4000.0),
@@ -157,10 +160,11 @@ impl Opts {
             other => panic!("shadows: no structure named {other} (grid, bvh, csm, env, none)"),
         };
         format!(
-            "const OPT_STRUCT: u32 = {s}u;\nconst OPT_NS: u32 = {}u;\nconst OPT_FRAMES3: bool = {};\nconst OPT_PROJECT: u32 = {}u;\nconst OPT_COUNT: bool = {};\nconst OPT_HMAX: u32 = {}u;\nconst OPT_ACC: bool = {};\nconst OPT_HBYTE: bool = {};\nconst OPT_JITTER: bool = {};
+            "const OPT_STRUCT: u32 = {s}u;\nconst OPT_NS: u32 = {}u;\nconst OPT_FRAMES3: bool = {};\nconst OPT_PROJECT: u32 = {}u;\nconst OPT_COUNT: bool = {};\nconst OPT_HMAX: u32 = {}u;\nconst OPT_ACC: bool = {};\nconst OPT_HBYTE: bool = {};\nconst OPT_PAIRS: bool = {};
+const OPT_JITTER: bool = {};
 const OPT_MISS: u32 = {}u;
 const OPT_POS: u32 = {}u;\n",
-            self.ns, self.frames3, self.project, self.count, self.hmax, self.acc, self.hbyte && self.hmax >= 1, self.jitter, self.miss, self.pos
+            self.ns, self.frames3, self.project, self.count, self.hmax, self.acc, self.hbyte && self.hmax >= 1, self.structure == "grid" && self.build == "gpu", self.jitter, self.miss, self.pos
         )
     }
 }
@@ -242,7 +246,7 @@ impl Shadows {
         let boxes = build::plant_boxes(&inst, world.variants);
         match opts.structure.as_str() {
             "grid" if opts.build == "gpu" => {
-                let g = build::GpuGrid::new(ctx, &opts, &inst, world.variants, &boxes, &instances, &info_buf, &mut params, &mut facts);
+                let g = build::GpuGrid::new(ctx, &opts, &boxes, &instances, &info_buf, &mut params, &mut facts);
                 cell_start = Some(g.cell_start.clone());
                 cell_items = Some(g.cell_items.clone());
                 cell_hmax = Some(g.cell_hmax.clone());
@@ -268,9 +272,9 @@ impl Shadows {
                 let t0 = now_ms();
                 let b = build::Bvh::build(&boxes, opts.leaf);
                 facts.push(("bvh build ms (CPU, in WASM)".into(), now_ms() - t0));
-                facts.push(("bvh nodes".into(), (b.nodes.len() / 2) as f64));
-                facts.push(("bvh megabytes".into(), (b.nodes.len() * 16 + b.items.len() * 4) as f64 / 1e6));
-                params.dims[2] = (b.nodes.len() / 2) as u32;
+                facts.push(("bvh nodes".into(), (b.nodes.len() / 8) as f64));
+                facts.push(("bvh megabytes".into(), (b.nodes.len() * 4 + b.items.len() * 4) as f64 / 1e6));
+                params.dims[2] = (b.nodes.len() / 8) as u32;
                 cell_items = Some(ctx.buffer_with("bvh items", storage, bytemuck::cast_slice(&b.items)));
                 bvh_nodes = Some(ctx.buffer_with("bvh nodes", storage, bytemuck::cast_slice(&b.nodes)));
             }
@@ -582,7 +586,9 @@ impl Technique for Shadows {
             ctx.queue.write_buffer(&self.params_buf, 0, bytemuck::bytes_of(&self.params));
         }
         if let Some(g) = &mut self.gpu_build {
-            g.encode(ctx, enc);
+            if g.encode(ctx, enc, frame.cam.pos, &mut self.params) {
+                ctx.queue.write_buffer(&self.params_buf, 0, bytemuck::bytes_of(&self.params));
+            }
         }
 
         {

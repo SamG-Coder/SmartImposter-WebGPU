@@ -245,25 +245,231 @@ impl Bvh {
     }
 }
 
-/// The grid built on the GPU, in compute passes, every frame: what a rebuild costs.
+/// The grid built on the GPU, in compute passes, every frame: what a rebuild costs
+/// (build.wgsl). With `window`, the grid is a square of that side around the camera instead of
+/// the whole forest, moved with it in whole cells.
 pub struct GpuGrid {
     pub cell_start: wgpu::Buffer,
     pub cell_items: wgpu::Buffer,
     pub cell_hmax: wgpu::Buffer,
-    _busy: Rc<Cell<bool>>,
-    _read: Rc<RefCell<[u32; 4]>>,
+    clears: Vec<wgpu::Buffer>,
+    main: wgpu::Buffer,
+    binds: Vec<wgpu::BindGroup>,
+    passes: [wgpu::ComputePipeline; 4],
+    n: u32,
+    plants: u32,
+    cell: f32,
+    window: f32,
+    min: [f32; 2],
+    top: f32,
+    level_off: [u32; 8],
+    level_n: [u32; 8],
+    levels: u32,
+    total_read: wgpu::Buffer,
+    total_buf: wgpu::Buffer,
+    busy: Rc<Cell<bool>>,
+    copied: bool,
+    seen: Rc<RefCell<u32>>,
+    capacity: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct BuildUniform {
+    grid: [f32; 4],
+    dims: [u32; 4],
+    lv: [u32; 4],
 }
 
 impl GpuGrid {
     #[allow(clippy::too_many_arguments)]
-    pub fn new(_ctx: &Ctx, _opts: &Opts, _inst: &[Instance], _variants: &[Variant], _boxes: &Boxes, _instances: &wgpu::Buffer, _infos: &wgpu::Buffer, _params: &mut Params, _facts: &mut Vec<(String, f64)>) -> Self {
-        let _ = now_ms();
-        unimplemented!("build=gpu")
+    pub fn new(ctx: &Ctx, opts: &Opts, boxes: &Boxes, instances: &wgpu::Buffer, infos: &wgpu::Buffer, params: &mut Params, facts: &mut Vec<(String, f64)>) -> Self {
+        let d = &ctx.device;
+        let cell = opts.cell;
+        let (whole_min, side) = boxes.bounds();
+        let window = opts.window;
+        let n = (((if window > 0.0 { window } else { side }) / cell).ceil() as u32).max(1);
+        // how many references the list must hold, and the forest's highest top: once, on the CPU
+        let t0 = now_ms();
+        let (mut capacity, mut top) = (0u64, NOTHING);
+        for i in 0..boxes.len() {
+            let (a, b) = boxes.get(i);
+            let span = |lo: f32, hi: f32| ((hi / cell).floor() - (lo / cell).floor()) as u64 + 1;
+            capacity += span(a[0] - whole_min[0], b[0] - whole_min[0]) * span(a[2] - whole_min[1], b[2] - whole_min[1]);
+            top = top.max(b[1]);
+        }
+        // (a moved window cuts cells elsewhere: room for one more reference per plant each way)
+        let capacity = (capacity + if window > 0.0 { 3 * boxes.len() as u64 } else { 0 }).min(u32::MAX as u64 / 4) as u32;
+        facts.push(("reference count on the CPU, ms".into(), now_ms() - t0));
+
+        let (mut level_off, mut level_n) = ([0u32; 8], [0u32; 8]);
+        level_n[0] = n;
+        let mut levels = 1usize;
+        let mut tops = n * n;
+        while levels < 8 && level_n[levels - 1] > 1 {
+            level_n[levels] = level_n[levels - 1].div_ceil(4);
+            level_off[levels] = tops;
+            tops += level_n[levels] * level_n[levels];
+            levels += 1;
+        }
+        let cells = (n * n) as u64;
+        let make = |label: &str, words: u64, extra: wgpu::BufferUsages| d.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size: words.max(4) * 4, usage: wgpu::BufferUsages::STORAGE | extra, mapped_at_creation: false });
+        let none = wgpu::BufferUsages::empty();
+        let copy = wgpu::BufferUsages::COPY_DST;
+        let counts = make("grid counts", cells, copy);
+        let cell_tops = make("grid tops", cells, copy);
+        let cursor = make("grid cursors", cells, copy);
+        let total_buf = make("grid total", 4, copy | wgpu::BufferUsages::COPY_SRC);
+        let cell_start = make("grid cell starts", cells * 2, none);
+        let cell_items = make("grid tree references", capacity as u64, none);
+        let cell_hmax = make("grid cell tops", tops as u64, none);
+        let total_read = d.create_buffer(&wgpu::BufferDescriptor { label: Some("grid total readback"), size: 16, usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        facts.push(("grid cells per side".into(), n as f64));
+        facts.push(("grid levels".into(), levels as f64));
+        facts.push(("grid reference capacity".into(), capacity as f64));
+        facts.push(("grid megabytes".into(), (cells * 8 + capacity as u64 * 4 + tops as u64 * 4) as f64 / 1e6));
+        facts.push(("grid build scratch megabytes".into(), (cells * 12) as f64 / 1e6));
+
+        let entry = |binding: u32, ty: wgpu::BufferBindingType| wgpu::BindGroupLayoutEntry { binding, visibility: wgpu::ShaderStages::COMPUTE, ty: wgpu::BindingType::Buffer { ty, has_dynamic_offset: false, min_binding_size: None }, count: None };
+        let rw = wgpu::BufferBindingType::Storage { read_only: false };
+        let layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("grid build"),
+            entries: &[
+                entry(0, wgpu::BufferBindingType::Uniform),
+                entry(1, wgpu::BufferBindingType::Uniform),
+                entry(2, wgpu::BufferBindingType::Storage { read_only: true }),
+                entry(3, rw),
+                entry(4, rw),
+                entry(5, rw),
+                entry(6, rw),
+                entry(7, rw),
+                entry(8, rw),
+                entry(9, rw),
+            ],
+        });
+        // one uniform block for the plants' passes and one per level of the pyramid
+        let block = |k: usize| BuildUniform {
+            grid: [whole_min[0], whole_min[1], cell, MARGIN],
+            dims: [n, boxes.len() as u32, 0, 0],
+            lv: if k == 0 { [0; 4] } else { [level_off[k - 1], level_n[k - 1], level_off[k], level_n[k]] },
+        };
+        let uniforms: Vec<wgpu::Buffer> = (0..levels).map(|k| ctx.buffer_with("grid build", wgpu::BufferUsages::UNIFORM, bytemuck::bytes_of(&block(k)))).collect();
+        let binds = uniforms
+            .iter()
+            .map(|u| {
+                fn b(binding: u32, buffer: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
+                    wgpu::BindGroupEntry { binding, resource: buffer.as_entire_binding() }
+                }
+                d.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("grid build"),
+                    layout: &layout,
+                    entries: &[b(0, u), b(1, infos), b(2, instances), b(3, &counts), b(4, &cell_tops), b(5, &cursor), b(6, &total_buf), b(7, &cell_start), b(8, &cell_items), b(9, &cell_hmax)],
+                })
+            })
+            .collect();
+        let pl = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("grid build"), bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
+        let module = ctx.shader("grid build", include_str!("build.wgsl"));
+        let passes = ["count", "allot", "fill", "pyramid"].map(|name| {
+            d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some(name), layout: Some(&pl), module: &module, entry_point: Some(name), compilation_options: Default::default(), cache: None })
+        });
+        let mut g = GpuGrid {
+            cell_start,
+            cell_items,
+            cell_hmax,
+            clears: vec![counts, cell_tops, cursor, total_buf.clone()],
+            main: uniforms[0].clone(),
+            binds,
+            passes,
+            n,
+            plants: boxes.len() as u32,
+            cell,
+            window,
+            min: whole_min,
+            top,
+            level_off,
+            level_n,
+            levels: levels as u32,
+            total_read,
+            total_buf,
+            busy: Default::default(),
+            copied: false,
+            seen: Default::default(),
+            capacity,
+        };
+        g.params(params, opts.start);
+        g
     }
 
-    pub fn encode(&mut self, _ctx: &Ctx, _enc: &mut wgpu::CommandEncoder) {}
+    fn params(&mut self, p: &mut Params, start_level: i32) {
+        p.grid = [self.min[0], self.min[1], self.cell, self.top];
+        let top = self.levels - 1;
+        p.dims[0] = self.levels;
+        p.dims[1] = if start_level < 0 { top } else { (start_level as u32).min(top) };
+        for k in 0..8 {
+            p.level_off[k / 4][k % 4] = self.level_off[k];
+            p.level_n[k / 4][k % 4] = self.level_n[k];
+        }
+    }
+
+    /// This frame's rebuild. Returns true when the grid moved (the caller's `Params` changed).
+    pub fn encode(&mut self, ctx: &Ctx, enc: &mut wgpu::CommandEncoder, cam: glam::Vec3, params: &mut Params) -> bool {
+        // the count of the frame before last, now that it has been submitted
+        if self.copied && !self.busy.get() {
+            self.busy.set(true);
+            self.copied = false;
+            let (busy, seen, read) = (self.busy.clone(), self.seen.clone(), self.total_read.clone());
+            self.total_read.slice(..).map_async(wgpu::MapMode::Read, move |res| {
+                if res.is_ok() {
+                    if let Ok(data) = read.slice(..).get_mapped_range() {
+                        *seen.borrow_mut() = u32::from_le_bytes(data[..4].try_into().unwrap());
+                    }
+                    read.unmap();
+                }
+                busy.set(false);
+            });
+        }
+        let mut moved = false;
+        if self.window > 0.0 {
+            // the window's corner on whole cells
+            let half = 0.5 * self.n as f32 * self.cell;
+            let min = [((cam.x - half) / self.cell).round() * self.cell, ((cam.z - half) / self.cell).round() * self.cell];
+            if min != self.min {
+                self.min = min;
+                moved = true;
+                params.grid[0] = min[0];
+                params.grid[1] = min[1];
+                ctx.queue.write_buffer(&self.main, 0, bytemuck::bytes_of(&BuildUniform { grid: [min[0], min[1], self.cell, MARGIN], dims: [self.n, self.plants, 0, 0], lv: [0; 4] }));
+            }
+        }
+        for b in &self.clears {
+            enc.clear_buffer(b, 0, None);
+        }
+        let plant_groups = self.plants.div_ceil(256);
+        let cell_groups = self.n.div_ceil(16);
+        for (k, (x, y)) in [(plant_groups, 1), (cell_groups, cell_groups), (plant_groups, 1)].into_iter().enumerate() {
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("grid build"), timestamp_writes: ctx.timer.compute(["grid count", "grid allot", "grid fill"][k]) });
+            pass.set_pipeline(&self.passes[k]);
+            pass.set_bind_group(0, &self.binds[0], &[]);
+            pass.dispatch_workgroups(x, y, 1);
+        }
+        {
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("grid pyramid"), timestamp_writes: ctx.timer.compute("grid pyramid") });
+            pass.set_pipeline(&self.passes[3]);
+            for k in 1..self.levels as usize {
+                pass.set_bind_group(0, &self.binds[k], &[]);
+                let groups = self.level_n[k].div_ceil(16);
+                pass.dispatch_workgroups(groups, groups, 1);
+            }
+        }
+        if !self.busy.get() {
+            enc.copy_buffer_to_buffer(&self.total_buf, 0, &self.total_read, 0, 16);
+            self.copied = true;
+        }
+        moved
+    }
 
     pub fn stats(&self) -> Vec<(String, f64)> {
-        Vec::new()
+        let seen = *self.seen.borrow();
+        vec![("grid tree references (built on the GPU)".into(), seen as f64), ("grid references over capacity".into(), seen.saturating_sub(self.capacity) as f64)]
     }
 }

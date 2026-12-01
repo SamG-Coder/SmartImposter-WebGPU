@@ -489,8 +489,9 @@ fn trace_grid(o: vec3f) -> f32 {
             continue;
         }
         n_leaves += 1u;
-        let first = cell_start[ci];
-        let last = cell_start[ci + 1u];
+        // (built on the GPU, a cell stores both ends of its stretch of the list)
+        let first = cell_start[select(ci, ci * 2u, OPT_PAIRS)];
+        let last = cell_start[select(ci, ci * 2u, OPT_PAIRS) + 1u];
         // (a reference's top byte: how far its plant's top is under the cell's, in quarter
         // metres, rounded down: a plant wholly under the ray is passed over without being read)
         let y_in = o.y + L.y * t - 0.01;
@@ -630,6 +631,90 @@ fn ground_at(xz: vec2f) -> Ground {
     return Ground(n.xyz, w);
 }
 
+// The ground's height at (x, z) on the mesh's triangles (pack.rs Terrain::height_at, water
+// surface included).
+fn ground_height(xz: vec2f) -> f32 {
+    let a = terr_index(xz.x);
+    let b = terr_index(xz.y);
+    let i = vec2i(i32(a.x), i32(b.x));
+    let u = a.y;
+    let v = b.y;
+    var r: f32;
+    if (u + v <= 1.0) {
+        let h00 = textureLoad(terr_hd, i, 0);
+        let h10 = textureLoad(terr_hd, i + vec2i(1, 0), 0);
+        let h01 = textureLoad(terr_hd, i + vec2i(0, 1), 0);
+        let s00 = h00.r + h00.g;
+        let s10 = h10.r + h10.g;
+        let s01 = h01.r + h01.g;
+        r = s00 + (s10 - s00) * u + (s01 - s00) * v;
+    } else {
+        let h11 = textureLoad(terr_hd, i + vec2i(1, 1), 0);
+        let h10 = textureLoad(terr_hd, i + vec2i(1, 0), 0);
+        let h01 = textureLoad(terr_hd, i + vec2i(0, 1), 0);
+        let s11 = h11.r + h11.g;
+        let s10 = h10.r + h10.g;
+        let s01 = h01.r + h01.g;
+        r = s11 + (s01 - s11) * (1.0 - u) + (s10 - s11) * (1.0 - v);
+    }
+    return r;
+}
+
+// Experiment (OPT_MISS 3): a camera ray that the desktop's march of the pixel's own plant lets
+// through goes on, through the grid, to the next plant whose march stops it, or to the ground.
+// Returns the point it ends at (w = 1), or w = 0 when it finds nothing within `reach`.
+fn continue_view(d: vec3f, t_from: f32, skip: u32, reach: f32) -> vec4f {
+    let o = frame.cam_pos.xyz;
+    let n0 = f32(P.level_n[0].x);
+    let gmin = P.grid.xy;
+    var dxz = d.xz;
+    dxz = select(dxz, vec2f(1e-9), abs(dxz) < vec2f(1e-9));
+    let inv = 1.0 / dxz;
+    let size = P.grid.z;
+    var t = t_from;
+    let t_end = t_from + reach;
+    var best = 1e30;
+    for (var it = 0; it < 256; it++) {
+        if (t >= min(t_end, best)) { break; }
+        let q = (o.xz + dxz * (t + 1e-3) - gmin) / size;
+        let c = vec2i(floor(q));
+        if (any(c < vec2i(0)) || any(c >= vec2i(i32(n0)))) { break; }
+        let lo = gmin + vec2f(c) * size;
+        let edge = select(lo, lo + vec2f(size), dxz > vec2f(0.0));
+        let te = (edge - o.xz) * inv;
+        let t_exit = max(min(te.x, te.y), t + 1e-3);
+        // the ground under the ray in this cell
+        let y_in = o.y + d.y * t;
+        let y_out = o.y + d.y * t_exit;
+        let gy = ground_height(o.xz + d.xz * t_exit);
+        if (y_out <= gy) {
+            // (between entry and exit: a few steps of the secant)
+            var a = t;
+            var b = t_exit;
+            for (var k = 0; k < 8; k++) {
+                let m = 0.5 * (a + b);
+                let pm = o + d * m;
+                if (pm.y <= ground_height(pm.xz)) { b = m; } else { a = m; }
+            }
+            best = min(best, b);
+        }
+        let ci = u32(c.y) * u32(n0) + u32(c.x);
+        if (min(y_in, y_out) <= cell_hmax[ci]) {
+            let first = cell_start[select(ci, ci * 2u, OPT_PAIRS)];
+            let last = cell_start[select(ci, ci * 2u, OPT_PAIRS) + 1u];
+            for (var k = first; k < last; k++) {
+                let ti = cell_items[k] & 0xFFFFFFu;
+                if (ti == skip) { continue; }
+                let h = surface_distance(ti, d, true);
+                if (h > t_from && h < best) { best = h; }
+            }
+        }
+        t = t_exit;
+    }
+    if (best >= 1e29) { return vec4f(0.0); }
+    return vec4f(o + d * best, 1.0);
+}
+
 struct Lit {
     @location(0) colour: vec4f,
     @location(1) shadow: vec4f, // x the share of the sun that reaches the pixel, kept for the next frame
@@ -750,8 +835,18 @@ fn fs(@builtin(position) fc: vec4f) -> Lit {
                 if (OPT_POS != 0u) {
                     // the point the desktop's camera ray would have hit on this plant
                     let dir_j = normalize(dir + frame.cam_right.xyz * (jit.x * 2.0 * frame.size.z * th * frame.cam_right.w) - frame.cam_up.xyz * (jit.y * 2.0 * frame.size.w * th));
-                    let hit = surface_distance(ti, dir_j, OPT_POS == 2u);
-                    if (hit > 0.0) { at = frame.cam_pos.xyz + dir_j * hit; } else { n_missed = 1u; }
+                    // (the desktop's random draw only while the camera stands still and frames are averaged;
+                    // a moving camera's single frame takes the frame nearest the view)
+                    let hit = surface_distance(ti, dir_j, OPT_POS == 2u && still > 0u);
+                    if (hit > 0.0) {
+                        at = frame.cam_pos.xyz + dir_j * hit;
+                    } else {
+                        n_missed = 1u;
+                        if (OPT_MISS == 3u) {
+                            let behind = continue_view(dir_j, t, ti, 400.0);
+                            if (behind.w > 0.5) { at = behind.xyz; }
+                        }
+                    }
                 } else {
                     at += (frame.cam_right.xyz * jit.x - frame.cam_up.xyz * jit.y) * (t * frame.cam_up.w);
                 }
