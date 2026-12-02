@@ -103,6 +103,8 @@ pub struct Opts {
     pub pos: u32,
     /// experiment: a plant pixel whose camera march finds no surface: 0 the parallax estimate, 1 dark
     pub miss: u32,
+    /// experiment: leave the pixel's own plant out of its shadow ray
+    pub skip_self: bool,
     /// the terrain's own cast shadow (0: trees only)
     pub terrain: bool,
     /// the level the walk starts at (default: the top)
@@ -141,6 +143,7 @@ impl Opts {
             jitter: num("jit", 1.0) > 0.5,
             miss: num("miss", 0.0) as u32,
             terrain: num("terr", 0.0) > 0.5,
+            skip_self: num("self", 0.0) > 0.5,
             pos: num("pos", if num("acc", 1.0) > 0.5 { 2.0 } else { 1.0 }) as u32,
             start: num("start", 0.0) as i32,
             leaf: (num("leaf", 4.0) as u32).clamp(1, 31),
@@ -167,8 +170,9 @@ impl Opts {
 const OPT_JITTER: bool = {};
 const OPT_MISS: u32 = {}u;
 const OPT_TERRAIN: bool = {};
+const OPT_SELF: bool = {};
 const OPT_POS: u32 = {}u;\n",
-            self.ns, self.frames3, self.project, self.count, self.hmax, self.acc, self.hbyte && self.hmax >= 1, self.structure == "grid" && self.build == "gpu", self.jitter, self.miss, self.terrain, self.pos
+            self.ns, self.frames3, self.project, self.count, self.hmax, self.acc, self.hbyte && self.hmax >= 1, self.structure == "grid" && self.build == "gpu", self.jitter, self.miss, self.terrain, self.skip_self, self.pos
         )
     }
 }

@@ -73,6 +73,7 @@ var<private> n_refs: u32;    // tree references read
 var<private> n_boxes: u32;   // trees whose box the ray crosses, entered in this cell
 var<private> n_marches: u32; // frames marched
 var<private> n_reads: u32;   // atlas texels read by the marches
+var<private> self_tree: u32;  // experiment (OPT_SELF): the pixel's own plant + 1, left out of its shadow ray
 var<private> n_missed: u32;  // 1: the camera march of the pixel's plant found no surface
 
 fn rand(tree: u32, channel: u32) -> f32 {
@@ -363,6 +364,7 @@ fn surface_distance(ti: u32, d: vec3f, random: bool) -> f32 {
 
 fn tree_vis(ti: u32, o: vec3f, t_lo: f32, t_hi: f32) -> f32 {
     n_refs += 1u;
+    if (OPT_SELF && ti + 1u == self_tree) { return 1.0; }
     let pl = plant(ti);
     let pos = pl.pos;
     let scale = pl.scale;
@@ -751,6 +753,7 @@ fn fs(@builtin(position) fc: vec4f) -> Lit {
     n_marches = 0u;
     n_reads = 0u;
     n_missed = 0u;
+    self_tree = 0u;
 
     // the pixel's point in the world, from the depth buffer (reverse Z, infinite far plane)
     let ndc = vec2f(fc.x * frame.size.z * 2.0 - 1.0, 1.0 - fc.y * frame.size.w * 2.0);
@@ -829,6 +832,7 @@ fn fs(@builtin(position) fc: vec4f) -> Lit {
     } else {
         // ---- a plant's texel
         let ti = id - 1u;
+        self_tree = id;
         let data = inst[ti * 6u + 4u];
         let info = variants[data & 0xFFu];
         var tx: Texel;
