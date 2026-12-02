@@ -6,6 +6,7 @@
 use crate::cache::{Cache, IMG_NAMES};
 use crate::{Env, SET};
 use anyhow::Result;
+use std::path::Path;
 use rayon::prelude::*;
 use std::io::Write;
 
@@ -208,5 +209,61 @@ pub fn run(env: &Env, names: &[&str], tag: &str) -> Result<()> {
     );
     println!("{md}");
     std::fs::write(env.out.join(format!("lossless{tag}.md")), md)?;
+    Ok(())
+}
+
+/// A harness pack (web/README.md) as a server would send it compressed: every file of `src`
+/// hard-linked into `dst` as it is, and beside each atlas, terrain, scene and plants file its
+/// brotli (`.br`, quality 11, 16 MB window) and zstd (`.zst`, level 19, 8 MB window: the most a
+/// browser accepts) encodings, for the study's server (`serve_enc.py`) to send with
+/// `Content-Encoding`. Writes `dst/encodings.json` (sizes) as well.
+pub fn encode_pack(src: &Path, dst: &Path) -> Result<()> {
+    std::fs::create_dir_all(dst)?;
+    let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(src)?.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.is_file()).collect();
+    files.sort();
+    for f in &files {
+        let to = dst.join(f.file_name().unwrap());
+        if !to.exists() {
+            std::fs::hard_link(f, &to).or_else(|_| std::fs::copy(f, &to).map(|_| ()))?;
+        }
+    }
+    let todo: Vec<&std::path::PathBuf> = files
+        .iter()
+        .filter(|p| {
+            let n = p.file_name().unwrap().to_string_lossy();
+            (n.starts_with("atlas_") || n.starts_with("scene_") || n == "terrain.bin" || n == "plants.bin") && n.ends_with(".bin")
+        })
+        .collect();
+    let t = std::time::Instant::now();
+    let rows: Vec<(String, usize, usize, usize, f64, f64)> = todo
+        .par_iter()
+        .map(|p| {
+            let d = std::fs::read(p).unwrap();
+            let name = p.file_name().unwrap().to_string_lossy().to_string();
+            let br = brotli_bytes(&d, 11);
+            let z = zstd_bytes(&d, 19, 23);
+            std::fs::write(dst.join(format!("{name}.br")), &br).unwrap();
+            std::fs::write(dst.join(format!("{name}.zst")), &z).unwrap();
+            // decode time on one thread
+            let t0 = std::time::Instant::now();
+            let mut back = Vec::with_capacity(d.len());
+            std::io::copy(&mut brotli::Decompressor::new(&br[..], 1 << 16), &mut back).unwrap();
+            let tb = t0.elapsed().as_secs_f64();
+            assert!(back == d, "{name}: brotli round trip");
+            let t0 = std::time::Instant::now();
+            let back = zstd::stream::decode_all(&z[..]).unwrap();
+            let tz = t0.elapsed().as_secs_f64();
+            assert!(back == d, "{name}: zstd round trip");
+            println!("{name}: {} -> brotli {} zstd {}", d.len(), br.len(), z.len());
+            (name, d.len(), br.len(), z.len(), tb, tz)
+        })
+        .collect();
+    let mut json = String::from("{\n");
+    for (i, (n, raw, br, z, tb, tz)) in rows.iter().enumerate() {
+        json += &format!("  \"{n}\": {{\"bytes\": {raw}, \"br\": {br}, \"zst\": {z}, \"br_decode_s\": {tb:.4}, \"zst_decode_s\": {tz:.4}}}{}\n", if i + 1 < rows.len() { "," } else { "" });
+    }
+    json += "}\n";
+    std::fs::write(dst.join("encodings.json"), json)?;
+    println!("encoded {} files in {:.0}s", rows.len(), t.elapsed().as_secs_f32());
     Ok(())
 }

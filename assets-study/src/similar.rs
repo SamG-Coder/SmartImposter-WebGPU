@@ -418,3 +418,318 @@ pub fn cost(env: &Env) -> Result<()> {
     println!("{md}");
     Ok(())
 }
+
+/// What a key-view texel carries when warped into another view.
+#[derive(Clone, Copy)]
+struct Splat {
+    z: f32,
+    alb: [u16; 4],
+    nrm: [u16; 2],
+    cov: u16,
+}
+
+/// Tolerances under which a warped texel counts as the view's own (8-bit steps; degrees).
+#[derive(Clone, Copy)]
+pub struct Tol {
+    pub name: &'static str,
+    pub depth: f32,
+    pub albedo: f32,
+    pub ao: f32,
+    pub normal_deg: f32,
+    pub coverage: f32,
+}
+
+pub const TOLS: [Tol; 3] = [
+    Tol { name: "strict", depth: 2.0, albedo: 4.0, ao: 8.0, normal_deg: 10.0, coverage: 16.0 },
+    Tol { name: "loose", depth: 6.0, albedo: 12.0, ao: 24.0, normal_deg: 25.0, coverage: 48.0 },
+    Tol { name: "very loose", depth: 16.0, albedo: 32.0, ao: 64.0, normal_deg: 60.0, coverage: 96.0 },
+];
+
+/// Key views kept: an n x n subset of the 12 x 12 grid, evenly spread, corners included.
+fn keys(grid: usize, n: usize) -> Vec<[usize; 2]> {
+    let ax: Vec<usize> = (0..n).map(|k| ((k * (grid - 1)) as f32 / (n - 1) as f32).round() as usize).collect();
+    ax.iter().flat_map(|&i| ax.iter().map(move |&j| [i, j])).collect()
+}
+
+/// Warp every covered texel of the views `from` into view `to` (z-buffered, each texel splatted
+/// over the 2 x 2 texels around where it lands, nearest to the viewer kept).
+fn warp_into(a: &Atlas, m: &crate::cache::Meta, res: [usize; 2], square: u32, from: &[[usize; 2]], to: [usize; 2]) -> Vec<Option<Splat>> {
+    let n = a.grid as usize;
+    let (fw, fh) = (res[0], res[1]);
+    let ext = [m.radius * fw as f32 / square as f32, m.radius * fh as f32 / square as f32];
+    let (alb, nrm, dep) = (&a.alb.levels[0], &a.nrm.levels[0], &a.dep.levels[0]);
+    let fd = frame_dir([to[0] as f32, to[1] as f32], n as f32);
+    let (rd, ud) = frame_basis(fd);
+    let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let mut buf: Vec<Option<Splat>> = vec![None; fw * fh];
+    for src in from {
+        let fs = frame_dir([src[0] as f32, src[1] as f32], n as f32);
+        let (rs, us) = frame_basis(fs);
+        for y in 0..fh {
+            for x in 0..fw {
+                let (ax, ay) = (src[0] * fw + x, src[1] * fh + y);
+                let t = dep.at(ax, ay);
+                if t[1] == 0 {
+                    continue;
+                }
+                let z = (t[0] as f32 / 65535.0 * 2.0 - 1.0) * m.radius;
+                let (px, py) = (((x as f32 + 0.5) / fw as f32 - 0.5) * 2.0 * ext[0], ((y as f32 + 0.5) / fh as f32 - 0.5) * 2.0 * ext[1]);
+                let p: [f32; 3] = std::array::from_fn(|k| rs[k] * px + us[k] * py + fs[k] * z);
+                let (tx, ty, tz) = ((dot(p, rd) / (2.0 * ext[0]) + 0.5) * fw as f32 - 0.5, (dot(p, ud) / (2.0 * ext[1]) + 0.5) * fh as f32 - 0.5, dot(p, fd));
+                // the bake turns every normal towards its own view (leaves are two-sided): turn
+                // the warped one towards the new view
+                let nv = nrm.at(ax, ay);
+                let nn = crate::atlas::oct_decode([nv[0] as f32 / 65535.0 * 2.0 - 1.0, nv[1] as f32 / 65535.0 * 2.0 - 1.0]);
+                let nrm_t: [u16; 2] = if dot(nn, fd) < 0.0 {
+                    let e = crate::atlas::oct_encode([-nn[0], -nn[1], -nn[2]]);
+                    [((e[0] * 0.5 + 0.5) * 65535.0).round() as u16, ((e[1] * 0.5 + 0.5) * 65535.0).round() as u16]
+                } else {
+                    [nv[0], nv[1]]
+                };
+                let s = Splat { z: tz, alb: alb.at(ax, ay).try_into().unwrap(), nrm: nrm_t, cov: t[1] };
+                // the texel the warped texel's centre lands in
+                let (qx, qy) = ((tx + 0.5).floor() as isize, (ty + 0.5).floor() as isize);
+                if qx < 0 || qy < 0 || qx >= fw as isize || qy >= fh as isize {
+                    continue;
+                }
+                let i = qy as usize * fw + qx as usize;
+                if buf[i].is_none_or(|o| tz > o.z) {
+                    buf[i] = Some(s);
+                }
+            }
+        }
+    }
+    // holes: a texel nothing landed in, with at least 5 of its 8 neighbours filled, takes the
+    // neighbour nearest the viewer (a surface seen at a slant spreads over more texels in the
+    // new view than in the key view; open background stays open)
+    let filled = buf.clone();
+    for y in 1..fh.saturating_sub(1) {
+        for x in 1..fw.saturating_sub(1) {
+            if filled[y * fw + x].is_some() {
+                continue;
+            }
+            let mut n = 0;
+            let mut best: Option<Splat> = None;
+            for (dx, dy) in [(-1, -1), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1)] {
+                if let Some(s) = filled[(y as isize + dy) as usize * fw + (x as isize + dx) as usize] {
+                    n += 1;
+                    if best.is_none_or(|b| s.z > b.z) {
+                        best = Some(s);
+                    }
+                }
+            }
+            if n >= 5 {
+                buf[y * fw + x] = best;
+            }
+        }
+    }
+    buf
+}
+
+/// The survey's F2 (web/research/PAPERS.md): keep a few key views, rebuild the others by
+/// warping the key views through their baked depth, count the texels that do not come back
+/// within a tolerance. Those are what a transport would still have to send (as patches).
+pub fn keyviews(env: &Env, names: &[&str]) -> Result<()> {
+    let ks = [2usize, 3, 4, 6];
+    let mut md = String::from("Level 0. A view's texel is reproduced when a warped key-view texel lands on it within the tolerance in depth, albedo, AO, normal and coverage; texels the view does not cover but the warp fills count as not reproduced. \"Blocks\": the share of the view's 4 x 4 blocks with plant in them that hold any texel not reproduced.\n\n| variant | key views | tolerance | covered texels of the other views not reproduced | blocks not reproduced | texels filled that should be empty | share of level 0 still to send |\n|---|---|---|---|---|---|---|\n");
+    let mut pics = String::new();
+    for name in names {
+        let (c, m) = crate::load(env, name)?;
+        let a = Atlas::decode(&c, 0);
+        let j = Judge::new(&a, m, c.res, 32);
+        let n = c.grid as usize;
+        let res = [c.res[0] as usize, c.res[1] as usize];
+        pics += &format!("\n### {name}\n\n{}\n{}\n", eval::header(), eval::floor_row(&j));
+        {
+            // a view warped into itself must come back whole: the warp's own check
+            let t = [3usize, 5];
+            let buf = warp_into(&a, &m, res, m.square, &[t], t);
+            let (mut cov_n, mut same) = (0usize, 0usize);
+            for y in 0..res[1] {
+                for x in 0..res[0] {
+                    let d = a.dep.levels[0].at(t[0] * res[0] + x, t[1] * res[1] + y);
+                    if d[1] == 0 {
+                        continue;
+                    }
+                    cov_n += 1;
+                    if let Some(sp) = buf[y * res[0] + x] {
+                        let zt = (d[0] as f32 / 65535.0 * 2.0 - 1.0) * m.radius;
+                        same += (((sp.z - zt) / m.radius * 127.5).abs() < 0.5 && sp.alb[..] == a.alb.levels[0].at(t[0] * res[0] + x, t[1] * res[1] + y)[..]) as usize;
+                    }
+                }
+            }
+            md += &format!("| {name} | (check: a view warped into itself) | exact | {:.1}% | | | |\n", 100.0 * (1.0 - same as f64 / cov_n as f64));
+            println!("{name}: self-check {same} of {cov_n}");
+        }
+        for &k in &ks {
+            let key = keys(n, k);
+            let others: Vec<[usize; 2]> = (0..n).flat_map(|i| (0..n).map(move |jj| [i, jj])).filter(|c| !key.contains(c)).collect();
+            // each view from the 3 key views nearest it in direction (the shader blends 3 frames)
+            let near3 = |t: [usize; 2]| -> Vec<[usize; 2]> {
+                let ft = frame_dir([t[0] as f32, t[1] as f32], n as f32);
+                let mut ks: Vec<(f32, [usize; 2])> = key.iter().map(|k| {
+                    let fk = frame_dir([k[0] as f32, k[1] as f32], n as f32);
+                    (-(ft[0] * fk[0] + ft[1] * fk[1] + ft[2] * fk[2]), *k)
+                }).collect();
+                ks.sort_by(|x, y| x.0.total_cmp(&y.0));
+                ks.iter().take(3).map(|x| x.1).collect()
+            };
+            let warped: Vec<Vec<Option<Splat>>> = others.par_iter().map(|&t| warp_into(&a, &m, res, m.square, &near3(t), t)).collect();
+            for tol in TOLS {
+                let (mut cov_n, mut miss, mut fill, mut blocks, mut blocks_miss) = (0usize, 0usize, 0usize, 0usize, 0usize);
+                // per test, the covered texels that fail it (a texel can fail several); [5]: nothing landed
+                let mut why = [0usize; 6];
+                let mut patched = a.clone();
+                for (t, buf) in others.iter().zip(&warped) {
+                    let mut bad = vec![false; res[0] * res[1]];
+                    for y in 0..res[1] {
+                        for x in 0..res[0] {
+                            let (ax, ay) = (t[0] * res[0] + x, t[1] * res[1] + y);
+                            let d = a.dep.levels[0].at(ax, ay);
+                            let s = buf[y * res[0] + x];
+                            let ok = match s {
+                                None => {
+                                    why[5] += (d[1] > 0) as usize;
+                                    d[1] == 0
+                                }
+                                Some(s) => {
+                                    if d[1] == 0 {
+                                        false
+                                    } else {
+                                        let st = |v: u16| v as f32 / 257.0;
+                                        let zt = (d[0] as f32 / 65535.0 * 2.0 - 1.0) * m.radius;
+                                        let dz = ((s.z - zt) / m.radius * 127.5).abs();
+                                        let al = a.alb.levels[0].at(ax, ay);
+                                        let da = (0..3).map(|c| (st(al[c]) - st(s.alb[c])).abs()).fold(0.0f32, f32::max);
+                                        let dao = (st(al[3]) - st(s.alb[3])).abs();
+                                        let nr = a.nrm.levels[0].at(ax, ay);
+                                        let n0 = crate::atlas::oct_decode([nr[0] as f32 / 65535.0 * 2.0 - 1.0, nr[1] as f32 / 65535.0 * 2.0 - 1.0]);
+                                        let n1 = crate::atlas::oct_decode([s.nrm[0] as f32 / 65535.0 * 2.0 - 1.0, s.nrm[1] as f32 / 65535.0 * 2.0 - 1.0]);
+                                        let ang = (n0[0] * n1[0] + n0[1] * n1[1] + n0[2] * n1[2]).clamp(-1.0, 1.0).acos().to_degrees();
+                                        let dc = (st(d[1]) - st(s.cov)).abs();
+                                        let f = [dz > tol.depth, da > tol.albedo, dao > tol.ao, ang > tol.normal_deg, dc > tol.coverage];
+                                        for (w, b) in why.iter_mut().zip(f) {
+                                            *w += b as usize;
+                                        }
+                                        !f.iter().any(|b| *b)
+                                    }
+                                }
+                            };
+                            if d[1] > 0 {
+                                cov_n += 1;
+                                miss += !ok as usize;
+                            } else if !ok {
+                                fill += 1;
+                            }
+                            bad[y * res[0] + x] = !ok;
+                            // the rebuilt view: the warped texel where it is reproduced, else the
+                            // view's own (sent as a patch)
+                            if ok {
+                                if let Some(s) = s {
+                                    let zt = s.z / m.radius;
+                                    let i_a = (ay * patched.alb.levels[0].w + ax) * 4;
+                                    patched.alb.levels[0].d[i_a..i_a + 4].copy_from_slice(&s.alb);
+                                    let i_n = (ay * patched.nrm.levels[0].w + ax) * 2;
+                                    patched.nrm.levels[0].d[i_n..i_n + 2].copy_from_slice(&s.nrm);
+                                    let i_d = (ay * patched.dep.levels[0].w + ax) * 2;
+                                    patched.dep.levels[0].d[i_d] = (((zt + 1.0) * 0.5).clamp(0.0, 1.0) * 65535.0) as u16;
+                                    patched.dep.levels[0].d[i_d + 1] = s.cov;
+                                }
+                            }
+                        }
+                    }
+                    for by in 0..res[1] / 4 {
+                        for bx in 0..res[0] / 4 {
+                            let cells = (0..16).map(|i| (bx * 4 + i % 4, by * 4 + i / 4));
+                            if cells.clone().all(|(x, y)| a.dep.levels[0].at(t[0] * res[0] + x, t[1] * res[1] + y)[1] == 0) {
+                                continue;
+                            }
+                            blocks += 1;
+                            blocks_miss += cells.clone().any(|(x, y)| bad[y * res[0] + x]) as usize;
+                        }
+                    }
+                }
+                // level 0 bytes still to send: the key views whole, the other views' blocks with
+                // a texel not reproduced, as a share of all level-0 blocks with plant in them
+                let key_blocks: usize = key
+                    .iter()
+                    .map(|t| (0..res[1] / 4).flat_map(|by| (0..res[0] / 4).map(move |bx| (bx, by))).filter(|&(bx, by)| (0..16).any(|i| a.dep.levels[0].at(t[0] * res[0] + bx * 4 + i % 4, t[1] * res[1] + by * 4 + i / 4)[1] > 0)).count())
+                    .sum();
+                let share = (key_blocks + blocks_miss) as f64 / (key_blocks + blocks) as f64;
+                md += &format!(
+                    "| {name} | {} of {} | {} | {:.0}% (depth {:.0}, albedo {:.0}, AO {:.0}, normal {:.0}, coverage {:.0}, nothing landed {:.0}) | {:.0}% | {:.1}% of covered | {:.0}% |\n",
+                    key.len(),
+                    n * n,
+                    tol.name,
+                    100.0 * miss as f64 / cov_n as f64,
+                    100.0 * why[0] as f64 / cov_n as f64,
+                    100.0 * why[1] as f64 / cov_n as f64,
+                    100.0 * why[2] as f64 / cov_n as f64,
+                    100.0 * why[3] as f64 / cov_n as f64,
+                    100.0 * why[4] as f64 / cov_n as f64,
+                    100.0 * why[5] as f64 / cov_n as f64,
+                    100.0 * blocks_miss as f64 / blocks as f64,
+                    100.0 * fill as f64 / cov_n as f64,
+                    100.0 * share
+                );
+                pics += &eval::row(&format!("{} key views, {} tolerance, the rest warped and patched", key.len(), tol.name), 0.0, 0.0, &j.judge(&patched));
+                pics += "\n";
+                if eval::pictured(name) && k == 3 && tol.name == "very loose" {
+                    j.save_strip(env, "keyviews9_veryloose", name, &patched, 1)?;
+                }
+                println!("{name}: {} keys {} done", key.len(), tol.name);
+            }
+            if eval::pictured(name) && k == 3 {
+                // one view between keys: its own albedo, the warp of the 9 key views into it
+                // (black: nothing landed), and in red what does not come back (loose)
+                let t = [2usize, 3];
+                let i = others.iter().position(|c| *c == t).unwrap();
+                let buf = &warped[i];
+                let (w, h) = (res[0], res[1]);
+                let mut own = vec![0u8; w * h * 3];
+                let mut syn = vec![0u8; w * h * 3];
+                let mut bad = vec![0u8; w * h * 3];
+                for y in 0..h {
+                    for x in 0..w {
+                        let (ax, ay) = (t[0] * w + x, t[1] * h + y);
+                        let d = a.dep.levels[0].at(ax, ay);
+                        let al = a.alb.levels[0].at(ax, ay);
+                        let o = ((h - 1 - y) * w + x) * 3;
+                        let sh = |v: u16| ((v as f32 / 65535.0).powf(0.8) * 255.0) as u8;
+                        if d[1] > 0 {
+                            for c in 0..3 {
+                                own[o + c] = sh(al[c]);
+                            }
+                        }
+                        if let Some(s) = buf[y * w + x] {
+                            for c in 0..3 {
+                                syn[o + c] = sh(s.alb[c]);
+                            }
+                        }
+                        let st = |v: u16| v as f32 / 257.0;
+                        let tol = TOLS[2];
+                        let good = match buf[y * w + x] {
+                            None => d[1] == 0,
+                            Some(s) => d[1] > 0 && {
+                                let zt = (d[0] as f32 / 65535.0 * 2.0 - 1.0) * m.radius;
+                                ((s.z - zt) / m.radius * 127.5).abs() <= tol.depth && (0..3).all(|c| (st(al[c]) - st(s.alb[c])).abs() <= tol.albedo)
+                            },
+                        };
+                        if !good {
+                            bad[o..o + 3].copy_from_slice(&[230, 40, 30]);
+                        } else if d[1] > 0 {
+                            bad[o..o + 3].copy_from_slice(&[60, 60, 60]);
+                        }
+                    }
+                }
+                let p = |rgb: Vec<u8>| render::Picture { w, h, rgb, alpha: vec![] };
+                let (pw, ph, rgb) = render::side_by_side(&[&p(own), &p(syn), &p(bad)], 2);
+                render::save_png(&env.images.join(format!("keyviews9_warp_{}.png", eval::short(name))), pw, ph, &rgb)?;
+            }
+        }
+    }
+    let out = format!("{md}\nPictures (level 0 rebuilt from the key views and the patches; levels 1 and up as the cache):\n{pics}");
+    std::fs::write(env.out.join("keyviews.md"), &out)?;
+    println!("{out}");
+    Ok(())
+}

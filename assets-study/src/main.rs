@@ -2,12 +2,14 @@
 //! See REPORT.md. Reads the desktop engine's cache (read-only); writes under ./work and ./images.
 
 mod atlas;
+mod basis;
 mod bc;
 mod cache;
 mod codecs;
 mod eval;
 mod formats;
 mod lossless;
+mod near;
 mod reduce;
 mod render;
 mod similar;
@@ -147,6 +149,14 @@ fn main() -> Result<()> {
         Some("dump") => codecs::dump(&env, &args[1]),
         Some("judge-planes") => codecs::judge_planes(&env, &args[1], &args[2..]),
         Some("mipcheck") => codecs::mipcheck(&env, &names(&args[1..])),
+        Some("encode-pack") => lossless::encode_pack(Path::new(&args[1]), Path::new(&args[2])),
+        Some("basis-dump") => basis::dump(&env, &names(&args[1..])),
+        Some("basis-judge") => {
+            let modes: Vec<String> = std::env::var("BASIS_MODES").unwrap_or("etc1s,uastc,uastc_rdo,xuastc".into()).split(',').map(String::from).collect();
+            basis::judge(&env, &names(&args[1..]), &modes)
+        }
+        Some("keyviews") => similar::keyviews(&env, &names(&args[1..])),
+        Some("near") => near::run(&env, Path::new(&args[1])),
         Some("pca") => similar::pca(&env, &names(&args[1..])),
         Some("predict") => similar::predict(&env, &names(&args[1..])),
         Some("variants") => similar::variants(&env),

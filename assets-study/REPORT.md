@@ -327,7 +327,8 @@ ASTC was encoded with astcenc from the Unity editor installed on this machine (i
 `astcenc-avx2.dll`, medium preset), ETC2 colour with intel_tex_2's ETC1 encoder and EAC with
 the encoder in `src/bc.rs`.
 
-**Not measured: KTX2 with Basis Universal.** No encoder on this machine. What can be said from
+**KTX2 with Basis Universal: measured in the follow-up (F2), below.** (First written before an
+encoder was found on the machine.) What can be said from
 the measurements above: UASTC is an 8-bit-per-texel format that transcodes to BC7, ASTC 4x4 or
 ETC2, so on the GPU it is what the rows above already show, and on disk it competes with
 77.9 MB, of which the empty space is already gone; ETC1S is a colour format with shared
@@ -537,22 +538,187 @@ Both should be made from the uncompressed bake, not from the BC cache, which the
 bake does not write out today. Their download sizes were not measured (the brotli numbers
 above are for BC blocks).
 
+## Follow-up: in the browser, KTX2, key views, near meshes
+
+Four measurements added after the first report, on the shared harness
+(branch `claude/webgpu-base-6aa21d`, merged here locally). Full tables in `results/`.
+
+### F1. The brotli pack in the real browser harness: identical pictures
+
+`bench_enc.py` runs the harness's own `tools/run_bench.py` unchanged, with a server that sends
+each pack file's `.br` or `.zst` encoding (`assets-study encode-pack`) under
+`Content-Encoding: br` / `zstd`. It can also limit the bandwidth. It adds one timestamp to the
+page as served (the first picture after loading), and samples the browser's memory with
+psutil. No shared harness file was edited. Edge 158 sends `Accept-Encoding: gzip, deflate,
+br, zstd` even over plain http to 127.0.0.1, and decodes both itself.
+
+**The captures are byte-identical PNGs** to the uncompressed pack's at all six stations, for
+the 1m and 4m scenes, with brotli and with zstd (`compare.py --against`: difference 0.00, PSNR
+infinite; `cmp`: equal). Pack `temperate8`, eight plants, technique `baseline`, every run under
+the GPU lock.
+
+| pack sent as | atlases on the wire | everything the 1m scene loads | first picture, loopback (3 runs) | first picture at 100 Mbit/s | peak browser memory (private, all processes) |
+|---|---|---|---|---|---|
+| as stored | 293.9 MB | 386.1 MB | 2.0 / 2.2 / 2.4 s | 34.5 s | 2.31 to 2.39 GB |
+| brotli (quality 11, 16 MB window) | **60.4 MB** | **110.6 MB** | 2.8 / 2.9 / 2.9 s | **10.9 s** | 2.31 to 2.40 GB |
+| zstd (level 19, 8 MB window) | 62.9 MB | 117.2 MB | 2.1 / 2.1 / 2.3 s | 12.2 s | 2.31 to 2.40 GB |
+
+- On loopback brotli costs about 0.7 s more to first picture: decoding it inside the browser's
+  network stack. Native one-thread decode of the atlases is 0.60 s for brotli and 0.17 s for zstd.
+  On any real link the smaller download wins by far.
+- Memory is the same: the page receives the same bytes. Of the 2.3 to 2.4 GB, 1.68 GB is the
+  GPU process and 0.6 GB the page.
+- **The harness's atlas arrays take 715 MB of GPU memory for 294 MB of atlases** (its own stat,
+  `atlas megabytes`). Every layer of the arrays is as large as the largest plant's atlas. That
+  belongs to the harness, not the pack; an atlas per variant would be 294 MB.
+- The 4m scene: 458.7 MB sent as stored against 174.6 brotli and 181.4 zstd (the scene file
+  itself, the plant positions, only shrinks to 83% under brotli: 118.3 to 98.1 MB).
+- Not done: the field split (section 1) is another 4% on the atlases but needs an unsplit step
+  in WASM. The harness was left as it is.
+
+### F2. KTX2 with Basis Universal
+
+This machine has the Basis Universal 2.x encoder and transcoder as WebAssembly in another
+project's vendor folder (`D:\BakedVoxelLighting\public\vendor\basis`, revision 073eb6a,
+Apache-2.0). `basis.cjs` uses it from Node, read in place: nothing was downloaded or copied.
+Each image of each level is its own KTX2 file (Basis cannot take our own mips), in its own
+mode, with the zstd supercompression KTX2 allows for UASTC. Two-channel images go in as
+r, r, r, g. For the desktop they are transcoded to the harness's BC3 and BC5 and decoded
+exactly. For phones: EAC RG11 for normal and depth+coverage (decoded exactly), and the
+transcoder's own RGBA decode for albedo+AO and visibility. For UASTC that decode is what
+ASTC 4x4 shows; for ETC1S it is close to what ETC2 shows.
+
+Sizes (MB) against the BC blocks under brotli, and the pictures (median dB at L-1 / L0 / L1;
+noise floor 29 to 35):
+
+| mode | oak | spruce | heather | encode, one thread | picture, desktop BC3+BC5 | picture, phone |
+|---|---|---|---|---|---|---|
+| BC blocks, brotli (the default) | 5.01 | 13.76 | 1.33 | (the bake) | identical | |
+| ETC1S, quality 255 | 2.54 | 5.71 | 0.83 | 0.4 to 0.6 Mpx/s | 22 to 25 / 23 to 27 / 25 to 30 | the same |
+| UASTC 4x4 | 5.27 | 14.15 | 1.50 | 0.4 to 0.8 Mpx/s | 23 to 26 / 25 to 28 / 25 to 30 | the same |
+| UASTC 4x4, slowest level (heather) | | | 1.51 | 0.04 Mpx/s | 26 / 28 / 27 | the same |
+| UASTC 4x4 with RDO | 5.28 | 14.14 | 1.50 | 0.2 to 0.35 Mpx/s | as UASTC | as UASTC |
+| XUASTC LDR 4x4 (heather only) | | | 1.35 | 0.1 Mpx/s | 28 / 30 / 31 | 26 / 28 / 30 |
+
+- **No Basis mode keeps the picture.** Every row is below the noise floor at L-1 and L0.
+  ETC1S is about half of brotli'd BC, but costs 11 to 21 steps of AO, 12 to 17 degrees of
+  normal, 4 to 5 steps of depth and 5 to 13 of coverage.
+- UASTC is the same size as brotli'd BC or larger, and still loses about 4 to 5 steps on the
+  depth. Its slowest quality level changes nothing (4.9 steps), so it is the format, not the
+  effort. KTX2 under brotli is no smaller: its own compression has already taken what there is.
+- XUASTC failed to encode the oak's and spruce's level 0 (2304 x 3840 and 2304 x 5376) at any
+  output buffer size; measured on the heather only.
+- Transcoding is fast (0.2 to 0.6 s for a whole tree on one thread). Encoding is slow, but that
+  happens offline.
+
+![KTX2 UASTC, spruce](images/ktx2_uastc_norway_spruce.png)
+![KTX2 ETC1S, oak](images/ktx2_etc1s_english_oak.png)
+
+For phones (section 7) this leaves ETC2 + EAC, or EAC depth with ASTC colour, made from the
+uncompressed bake, as the recommendation. Basis buys one file for both, at a visible cost.
+
+### F3. Key views plus depth warping (the survey's F2)
+
+`assets-study keyviews`. Keep n x n of the 12 x 12 views (4, 9, 16, 36, evenly spread, corners
+included). For every other view, take the 3 key views nearest it in direction, as the shader
+blends 3. Warp their covered level-0 texels through the baked depth into that view, nearest to
+the viewer wins, and fill one-texel holes from neighbours. The normals are turned towards the new
+view, as the bake turns them towards its own. Then count the view's own texels that are not
+reproduced within a tolerance (depth, albedo, AO in 8-bit steps; normal in degrees; coverage
+in steps):
+
+| tolerance | depth | albedo | AO | normal | coverage |
+|---|---|---|---|---|---|
+| strict | 2 | 4 | 8 | 10° | 16 |
+| loose | 6 | 12 | 24 | 25° | 48 |
+| very loose | 16 | 32 | 64 | 60° | 96 |
+
+Check: a view warped into itself comes back exactly (0.0% not reproduced, every plant).
+
+Share of the other views' covered texels **not** reproduced, with 9 and 36 key views. In
+brackets, the share failing each test (a texel can fail several):
+
+| plant | 9 keys, strict | 9 keys, loose | 9 keys, very loose | 36 keys, very loose | 4 x 4 blocks still to send (36 keys, very loose) |
+|---|---|---|---|---|---|
+| English oak | 99% | 91% | 59% | 43% (depth 9, AO 15, normal 13, coverage 22) | 96% |
+| Norway spruce | 100% | 94% | 59% | 43% (depth 11, AO 16, normal 12, coverage 21) | 98% |
+| Silver birch | 100% | 94% | 60% | 43% (depth 14, AO 15, normal 13, coverage 18) | 97% |
+| Heather | 100% | 97% | 68% | 47% (depth 25, AO 20, normal 12, coverage 11) | 98% |
+| Tall grass | 99% | 90% | 66% | 53% (depth 28, AO 20, normal 16, coverage 17, nothing landed 3) | 96% |
+
+**The possible saving is nil.** Even at the very loose tolerance, 96 to 98% of the 4 x 4
+blocks with plant in them hold a texel that has to be sent, so all of level 0 would still go
+(97 to 99% of its blocks, key views included). The views of a crown are not views of one
+surface: each texel is the average of the leaves along that view's own column through the
+crown, so its depth, normal, AO and coverage all change with the view, not just its colour. The
+survey's estimate of 5 to 20 times fewer texels assumed a surface.
+
+What the tolerances cost in the picture, if the reproduced texels were taken from the warp and
+the rest sent as patches (level 0 only, levels 1+ as the cache; L-1 / L0 / L0.4 dB, 9 keys):
+strict 59 to 83 dB; loose 38 to 47; very loose 23 to 37, at or below the noise floor.
+
+![a view between keys, spruce](images/keyviews9_warp_norway_spruce.png)
+
+(the view's own albedo; the 3 nearest of 9 key views warped into it; in red the texels not
+reproduced at the very loose tolerance, grey those that are)
+
+![9 key views, very loose, spruce](images/keyviews9_veryloose_norway_spruce.png)
+
+### F4. The near technique's reduced meshes
+
+`assets-study near <pack>`, on the near session's `near_NN.bin` (`web/tools/near_lods.py` on
+its branch): 625.0 MB for the eight plants.
+
+| | MB | error |
+|---|---|---|
+| as stored | 625.0 | |
+| brotli -11 of the files | 200.8 | none |
+| zstd -19 of the files | 254.2 | none |
+| arrays split into streams (positions, normals, uv, indices), floats byte-shuffled, brotli | 198.9 | none |
+| + indices as u16 where a level's vertices fit | 199.0 | none |
+| + indices delta-coded (zig-zag) | **188.8** | none |
+| + positions in 0.1 mm steps from each chunk's corner, uv in 1/65536 | **105.6** | positions 0.05 mm at most, uv 7.6e-6 |
+| + positions in 0.5 mm steps, uv in 1/16384 | **91.1** | positions 0.25 mm at most, uv 3.1e-5 |
+
+Bytes as stored by level: modelled detail 47%, 1 mm merge cells 16%, 2 mm 14%, 4 mm 11%,
+8 mm 7%, the rest 5%. The near session reports that a tree at 15 m on a 1080-row screen uses
+the 4 to 8 mm levels at its default `k=1`. **Not shipping the modelled level and the 1 mm
+level would remove 63% before compression.** That is lossy only for a camera within a few
+metres of a tree, which was not measured here. The quantised positions are 1/20 to 1/4 of the
+finest merge cell. Their picture was not drawn; at 0.25 mm they are under a tenth of a pixel
+for anything beyond 1 m on a 1080-row screen.
+
+Mesh textures (`tex_*.bin`, BC7, 2048 texels a side): 148.2 MB, brotli 99.5, zstd 105.8.
+
+### What this adds to the recipes
+
+- Serve atlases, terrain and scenes with `Content-Encoding: br` (or zstd: 4% larger, faster
+  to decode). Proven identical in the browser.
+- No KTX2/Basis for the desktop: it changes the picture and is not smaller than brotli'd BC.
+- No key-view pruning.
+- Near meshes for the eight plants: 189 MB losslessly. About 90 to 106 MB with sub-millimetre
+  quantisation (an option; picture not drawn). Leaving out the two finest levels would take
+  roughly a further half (lossy near the camera; not measured).
+
 ## What was not verified
 
-- **Nothing ran on a GPU or in a browser.** Decode and lookup costs are one CPU thread of
-  native code. WebAssembly brotli/zstd, the unsplit step in JavaScript, a WebGPU compute BC
-  encoder and texture upload times are all untested.
+- **In the browser** only the follow-up's F1 ran: the compressed pack's download, load and
+  pictures. Everything else in this report is on the CPU. Lookup costs are one CPU thread of
+  native code. The field unsplit in WASM, a WebGPU compute BC encoder and per-file upload times
+  are untested. The bandwidth limit is the study's server, not a real network.
 - **The pictures are from a CPU port with simple lighting**, not the engine: no shadow rays
   (which read the atlas one level finer), no bounce light, no TAA, no leaf tint or seasons.
   The port was checked by eye against the bake's own frames, not against an engine capture.
 - **Every non-BC format and codec was encoded from BC-decoded texels.** Their errors are upper
   bounds for a pack made from the uncompressed bake.
 - **How wrong today's 144 views are between frames** cannot be read from the cache.
-- **KTX2 / Basis Universal**: not measured. To measure it, one of these would have to be
-  downloaded (nothing was): the `basis-universal` crate with its `basis-universal-sys`
-  (crates.io; the vendored C++ encoder, a few MB of source), or the KTX-Software release for
-  Windows (github.com/KhronosGroup/KTX-Software/releases, an installer of roughly 10 MB with
-  `ktx` / `toktx`). I have not checked the exact sizes.
+- **KTX2 / Basis Universal** (follow-up F2): three plants. XUASTC on the heather only (it
+  failed on the large images). Phone colour is judged by the transcoder's RGBA decode, not
+  decoded from ETC2/ASTC blocks.
+- **Key views** (follow-up F3): level 0 only, one warp scheme (3 nearest keys, nearest-wins,
+  one-texel hole fill). A smarter warp could reproduce more texels, but the depth, AO and
+  coverage disagreement is in the data, not the warp.
+- **Near meshes** (follow-up F4): sizes only; the quantised meshes were not drawn.
 - **ASTC** at astcenc's medium preset (thorough checked on two variants: the same); **BC7**
   only with the engine's two-mode encoder.
 - **Per-frame crops and sparse storage**: sizes computed from the coverage, no shader written.
@@ -577,7 +743,10 @@ cargo run --release -- reduce               # 3, 4, 5
 cargo run --release -- views                # 6
 cargo run --release -- formats <variants>   # 7 (ASTCENC_DLL: an astcenc shared library)
 cargo run --release -- codecs <variants>    # 8, 9 (needs ffmpeg)
-cargo run --release -- predict | pca | cost | variants | far | mipcheck
+cargo run --release -- predict | pca | cost | variants | far | mipcheck | keyviews
+cargo run --release -- encode-pack <pack> ../packs/temperate8; python bench_enc.py --encoding br --run NAME --scene 1m   # F1
+cargo run --release -- basis-dump <variants>; node basis.cjs <basis dir> work/basis <modes> <lines of list.txt>; cargo run --release -- basis-judge <variants>   # F2
+cargo run --release -- near <a pack with near_NN.bin>   # F4
 cargo run --release -- dump <variant>; python neural.py <variant>; cargo run --release -- judge-planes <variant> d4c8h32
 python recipes.py work/lossless_species.tsv; python summarize.py work/reduce.md
 ```
