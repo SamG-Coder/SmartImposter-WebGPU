@@ -202,7 +202,7 @@ impl Config {
                 "view" => c.view = ["chance", "nearest"].iter().position(|n| *n == v).unwrap_or_else(|| panic!("far: no view {v}")) as u32,
                 "parallax" => c.parallax = f() as u32,
                 "thin" => c.thin = ["none", "prefix", "desk"].iter().position(|n| *n == v).unwrap_or_else(|| panic!("far: no thinning {v}")) as u32,
-                "sched" => c.sched = ["dist", "size"].iter().position(|n| *n == v).unwrap_or_else(|| panic!("far: no schedule {v}")) as u32,
+                "sched" => c.sched = ["dist", "size", "ramp"].iter().position(|n| *n == v).unwrap_or_else(|| panic!("far: no schedule {v}")) as u32,
                 "fade" => c.fade = ["shrink", "chance", "pop"].iter().position(|n| *n == v).unwrap_or_else(|| panic!("far: no fade {v}")) as u32,
                 "comp" => c.comp = on,
                 "contrast" => c.contrast = f(),

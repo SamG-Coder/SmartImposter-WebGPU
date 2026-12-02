@@ -102,6 +102,11 @@ fn plant_out(p: PlantIn) -> VsOut {
     gone = gone || fade >= 1.0;
     let cull = info.frame.z;
     gone = gone || (cull > 0.0 && dist >= cull);
+    // (switch `thin`) technique `canopy`'s thinning: a tree the far field could have is kept
+    // with the ramp's share at its distance; the lighting pass's model fills in for the rest
+    if (fu.thin.x > 0.5 && info.bmax.w > 0.5) {
+        gone = gone || rnd01(pcg(p.plant * 7919u + 5u)) >= 1.0 - smoothstep(fu.thin.y, fu.thin.z, dist);
+    }
     o.misc = vec4f(pl.scale, dist, fade, 0.0);
     o.clip = vec4f(0.0, 0.0, 0.0, select(1.0, 0.0, gone));
     return o;

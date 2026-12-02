@@ -48,7 +48,9 @@ pub const G_FORMATS: [wgpu::TextureFormat; 4] = [wgpu::TextureFormat::Rgba16Floa
 
 #[derive(Clone, Debug)]
 struct Config {
-    /// traced shadows out to `dist` m, fading to the canopy's by `fade` m
+    /// traced shadows out to `dist` m, fading to the canopy's by `fade` m (default: the whole
+    /// forest traced; RESULTS-combined.md, rows f01, f05, f06, f12: the canopy's far shadows are
+    /// further from the desktop than tracing, for 0.6 ms at the worst station)
     dist: f32,
     fade: f32,
     /// 0 no shadows, 1 the canopy's only, 2 traced + canopy
@@ -67,6 +69,12 @@ struct Config {
     slabs: u32,
     /// the temporal pass
     taa: bool,
+    /// coverage thresholds per shadow march (technique `shadows`' `ns`; 1 = the desktop's single sample)
+    ns: u32,
+    /// thin the trees the far field could have between d0 and d1 (m), the canopy's model filling in
+    thin: bool,
+    d0: f32,
+    d1: f32,
     /// canopy shadows hand over to the model's sunlit shares between these (m)
     s0: f32,
     s1: f32,
@@ -74,7 +82,7 @@ struct Config {
 
 impl Config {
     fn from_page() -> Self {
-        let mut c = Config { dist: 2000.0, fade: 3000.0, shadow: 2, gnd: 0, hand: 2.0, xf: 0.25, lod: 50.0, band: 12.0, k: 1.0, slabs: 4, taa: true, s0: 1200.0, s1: 3000.0 };
+        let mut c = Config { dist: 1.0e6, fade: 1.0e6, shadow: 2, gnd: 1, hand: 2.0, xf: 0.25, lod: 50.0, band: 12.0, k: 1.0, slabs: 4, taa: true, ns: 16, thin: false, d0: 2500.0, d1: 4500.0, s0: 1200.0, s1: 3000.0 };
         let text = near_data::url_param("fo").unwrap_or_default();
         for item in text.split(',').filter(|s| !s.is_empty()) {
             let (k, v) = item.split_once(':').unwrap_or((item, "1"));
@@ -91,6 +99,10 @@ impl Config {
                 "k" => c.k = f,
                 "slabs" => c.slabs = (f as u32).max(1),
                 "taa" => c.taa = f != 0.0,
+                "ns" => c.ns = (f as u32).clamp(1, 32),
+                "thin" => c.thin = f != 0.0,
+                "d0" => c.d0 = f,
+                "d1" => c.d1 = f,
                 "s0" => c.s0 = f,
                 "s1" => c.s1 = f,
                 _ => web_sys::console::warn_1(&format!("forest: unknown option {k}").into()),
@@ -304,7 +316,12 @@ fn canopy_data(ctx: &Ctx, world: &World, cfg: &Config) -> Canopy {
     let persistent = |v: usize| is_tree(v) && world.variants[v].cull <= 0.0;
     let mut megabytes = 0.0;
 
-    let n = if radius > 5000.0 { 8192 } else { 4096 };
+    // (the height maps are only walked where shadows are not traced: with the whole forest
+    // traced, the default, they are never read, and a small one stands in for them; the stand's
+    // density maps, which the ground's sky light reads, keep their full size below)
+    let traced_all = cfg.shadow == 2 && cfg.dist >= 2.0 * radius + 1000.0;
+    let full = if radius > 5000.0 { 8192 } else { 4096 };
+    let n = if traced_all { 256 } else { full };
     let half = radius + 60.0;
     let origin = -half;
     let cell = 2.0 * half / n as f32;
@@ -349,7 +366,7 @@ fn canopy_data(ctx: &Ctx, world: &World, cfg: &Config) -> Canopy {
     drop(hz);
     let tree_cull = world.variants.iter().filter(|v| v.kind == KIND_TREE).map(|v| v.cull).fold(0.0f32, f32::max);
 
-    let dn = (n / 8).max(64);
+    let dn = (full / 8).max(64);
     let dcell = 2.0 * half / dn as f32;
     let mut slots = vec![-1i32; nvar];
     let mut next_slot = 0;
@@ -448,7 +465,7 @@ fn canopy_data(ctx: &Ctx, world: &World, cfg: &Config) -> Canopy {
     cu.hazel = [hcell, hn as f32, tree_cull, base];
     cu.dens = [dcell, dn as f32, mean_ratio, top_all];
     cu.opt0 = [2.0, 0.0, 0.0, 1.0];
-    cu.opt1 = [0.0, 2500.0, 4500.0, 2.0];
+    cu.opt1 = [if cfg.thin { 2.0 } else { 0.0 }, cfg.d0, cfg.d1, 2.0];
     cu.opt2 = [4.0, 1.0, cfg.s0, cfg.s1];
     cu.opt3 = [cfg.gnd as f32, 0.0, 1.0, 0.1];
     let lh = Vec3::new(sun.x, 0.0, sun.z).length().max(1e-5);
@@ -521,7 +538,8 @@ impl Forest {
         // ---- the far field (technique `far`, its defaults but the desktop's white noise, no
         // stand-in for the nearer trees, no jitter of its own: the temporal pass moves the picture)
         let t0 = now();
-        let mut far = Far::with_text(ctx, world, &format!("mid:0,noise:white,jit:0,hand:{},xf:{}", cfg.hand, cfg.xf));
+        let thin = if cfg.thin { format!(",thin:prefix,sched:ramp,tbase:{},tnear:{}", cfg.d0, cfg.d1) } else { String::new() };
+        let mut far = Far::with_text(ctx, world, &format!("mid:0,noise:white,jit:0,hand:{},xf:{}{thin}", cfg.hand, cfg.xf));
         far.skip_resolve = true;
         facts.push(("far build ms".into(), now() - t0));
         let far_capable = far.far_capable.clone();
@@ -828,7 +846,7 @@ impl Forest {
             "{shared}\n{}\n{}\n{}\n{shadow_fns}\n{ground_fns}\n{canopy_fns}",
             include_str!("t5_canopy_common.wgsl"),
             include_str!("canopy_go.wgsl"),
-            include_str!("forest/light.wgsl")
+            include_str!("forest/light.wgsl").replace("const OPT_NS: u32 = 16u;", &format!("const OPT_NS: u32 = {}u;", cfg.ns))
         );
         let light_module = ctx.shader("forest light", &light_src);
         let light_pl = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("forest light"), bind_group_layouts: &[Some(&l0), Some(&l1), Some(&l2)], immediate_size: 0 });
@@ -854,7 +872,7 @@ impl Forest {
             lod: [cfg.lod, cfg.band, 0.0, 0.5],
             mode: [3, 1, 1 | 4, 0],
             shadow: [cfg.dist, cfg.fade, cfg.gnd as f32, cfg.shadow as f32],
-            thin: [0.0, 2500.0, 4500.0, 0.0],
+            thin: [if cfg.thin { 1.0 } else { 0.0 }, cfg.d0, cfg.d1, 0.0],
         };
         Forest {
             cfg,

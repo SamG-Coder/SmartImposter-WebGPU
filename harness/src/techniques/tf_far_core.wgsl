@@ -160,6 +160,8 @@ fn rand(p: vec2u, key: u32, channel: u32) -> f32 {
 // its area, so that only trees whose shape cannot be seen are ever dropped.
 fn thin_levels(d: f32, wpx: f32) -> f32 {
     if (SCHED == 1u) { return max(log2(far.thin.x / wpx), 0.0); }
+    // SCHED 2 (technique `forest`): technique `canopy`'s ramp, all kept before far.thin.x, none after far.thin.y
+    if (SCHED == 2u) { return -0.5 * log2(max(1.0 - smoothstep(far.thin.x, far.thin.y, d), 1e-6)); }
     return max(log2(d / far.thin.x), 0.0) * smoothstep(0.5 * far.thin.y, far.thin.y, d);
 }
 
