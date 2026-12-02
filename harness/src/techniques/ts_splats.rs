@@ -55,6 +55,8 @@ const SOLO_X: [f32; 5] = [0.20, 0.47, 0.64, 0.77, 0.87];
 const SOLO_Y: f32 = 0.42;
 /// items of 64 points the frame can hold (256 M points)
 const ITEM_CAP: u32 = 4 << 20;
+/// single points the frame can hold (plants of at most `tiny` points)
+const TINY_CAP: u32 = 64 << 20;
 
 // ------------------------------------------------------------------------------------ switches
 
@@ -99,6 +101,9 @@ struct Config {
     species: u32,
     /// added to the frame number in the random numbers
     seed: u32,
+    /// plants of at most this many points (at most 8) go into a list of single points, one
+    /// thread each, instead of a 64-thread item each (compute rasteriser only; 0 = off)
+    tiny: u32,
     /// the surfel file's name suffix (`rand`: the shuffled control)
     file: String,
 }
@@ -125,6 +130,7 @@ impl Config {
             solo: false,
             species: 4,
             seed: 0,
+            tiny: 8,
             file: String::new(),
         };
         for item in text.split(',').filter(|s| !s.is_empty()) {
@@ -150,6 +156,7 @@ impl Config {
                 "solo" => c.solo = f != 0.0,
                 "species" => c.species = f as u32,
                 "seed" => c.seed = f as u32,
+                "tiny" => c.tiny = (f as u32).min(8),
                 "file" => c.file = v.to_string(),
                 _ => web_sys::console::warn_1(&format!("splats: unknown option {k}").into()),
             }
@@ -287,6 +294,8 @@ struct Pipes {
     args: wgpu::ComputePipeline,
     depth: wgpu::ComputePipeline,
     ident: wgpu::ComputePipeline,
+    depth_tiny: wgpu::ComputePipeline,
+    ident_tiny: wgpu::ComputePipeline,
     resolve: wgpu::RenderPipeline,
     quad: wgpu::RenderPipeline,
     point: wgpu::RenderPipeline,
@@ -431,7 +440,8 @@ impl Splats {
         let items = buf("splat items", ITEM_CAP as u64 * 8, storage);
         let counters = buf("splat counters", 32, storage | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC);
         let inst_n = buf("splat counts", n_slots * 4, storage);
-        let args = buf("splat args", 32, storage | wgpu::BufferUsages::INDIRECT);
+        let args = buf("splat args", 48, storage | wgpu::BufferUsages::INDIRECT);
+        let tiny = buf("splat single points", TINY_CAP as u64 * 4, storage);
         let (w, h) = (ctx.targets.width, ctx.targets.height);
         let px = w as u64 * h as u64;
         let zbuf = buf("splat depth", px * 4, storage | wgpu::BufferUsages::COPY_DST);
@@ -480,10 +490,10 @@ impl Splats {
             ],
         });
         let layout = |label: &str, entries: &[wgpu::BindGroupLayoutEntry]| d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some(label), entries });
-        let l_lod = layout("splats lod", &[sb(0, S::COMPUTE, false), sb(1, S::COMPUTE, false), sb(2, S::COMPUTE, false)]);
+        let l_lod = layout("splats lod", &[sb(0, S::COMPUTE, false), sb(1, S::COMPUTE, false), sb(2, S::COMPUTE, false), sb(7, S::COMPUTE, false)]);
         let l_args = layout("splats args", &[sb(1, S::COMPUTE, false), sb(3, S::COMPUTE, false)]);
-        let l_rast = layout("splats rast", &[sb(0, S::COMPUTE, true), sb(1, S::COMPUTE, false), sb(2, S::COMPUTE, true), sb(4, S::COMPUTE, false), sb(5, S::COMPUTE, false)]);
-        let l_resolve = layout("splats resolve", &[sb(0, S::FRAGMENT, true), sb(2, S::FRAGMENT, true), sb(4, S::FRAGMENT, true), sb(5, S::FRAGMENT, true)]);
+        let l_rast = layout("splats rast", &[sb(0, S::COMPUTE, true), sb(1, S::COMPUTE, false), sb(2, S::COMPUTE, true), sb(4, S::COMPUTE, false), sb(5, S::COMPUTE, false), sb(7, S::COMPUTE, true)]);
+        let l_resolve = layout("splats resolve", &[sb(0, S::FRAGMENT, true), sb(2, S::FRAGMENT, true), sb(4, S::FRAGMENT, true), sb(5, S::FRAGMENT, true), sb(7, S::FRAGMENT, true)]);
         let vf = S::VERTEX | S::FRAGMENT;
         let l_draw = layout("splats draw", &[sb(0, vf, true), sb(2, vf, true), sb(6, vf, true)]);
         let l_wbcomp = layout("splats wbcomp", &[tx(0, S::FRAGMENT, wgpu::TextureViewDimension::D2, false), tx(1, S::FRAGMENT, wgpu::TextureViewDimension::D2, false)]);
@@ -518,10 +528,10 @@ impl Splats {
                     be(10, &imp_inst),
                 ],
             ),
-            lod: group("splats lod", &l_lod, &[be(0, &items), be(1, &counters), be(2, &inst_n)]),
+            lod: group("splats lod", &l_lod, &[be(0, &items), be(1, &counters), be(2, &inst_n), be(7, &tiny)]),
             args: group("splats args", &l_args, &[be(1, &counters), be(3, &args)]),
-            rast: group("splats rast", &l_rast, &[be(0, &items), be(1, &counters), be(2, &inst_n), be(4, &zbuf), be(5, &ids)]),
-            resolve: group("splats resolve", &l_resolve, &[be(0, &items), be(2, &inst_n), be(4, &zbuf), be(5, &ids)]),
+            rast: group("splats rast", &l_rast, &[be(0, &items), be(1, &counters), be(2, &inst_n), be(4, &zbuf), be(5, &ids), be(7, &tiny)]),
+            resolve: group("splats resolve", &l_resolve, &[be(0, &items), be(2, &inst_n), be(4, &zbuf), be(5, &ids), be(7, &tiny)]),
             draw: group("splats draw", &l_draw, &[be(0, &items), be(2, &inst_n), be(6, &sorted)]),
             wbcomp: group("splats wbcomp", &l_wbcomp, &[bt(0, &wb_accum), bt(1, &wb_reveal)]),
             accum: group("splats accum", &l_accum, &[bt(0, hdr_view), be(1, &acc), be(2, &accp)]),
@@ -588,6 +598,8 @@ impl Splats {
             args: compute(main_src, "args", "args_main", &l_args),
             depth: compute(main_src, "rast", "depth", &l_rast),
             ident: compute(main_src, "rast", "ident", &l_rast),
+            depth_tiny: compute(main_src, "rast", "depth_tiny", &l_rast),
+            ident_tiny: compute(main_src, "rast", "ident_tiny", &l_rast),
             resolve: render(R { src: main_src, name: "resolve", vs: "vs_full", fs: "fs_resolve", topo: T::TriangleList, depth: Some(depth_state(C::Always, true)), targets: hdr(None) }, &l_resolve),
             quad: draw("fs_disc", T::TriangleStrip, Some(depth_state(C::Greater, true)), hdr(None), "vs_items"),
             point: draw("fs_point", T::PointList, Some(depth_state(C::Greater, true)), hdr(None), "vs_items"),
@@ -709,7 +721,7 @@ impl Splats {
             d: [c.opacity, c.rmax, self.file.area, ITEM_CAP as f32],
             lo: [self.file.lo.x, self.file.lo.y, self.file.lo.z, if c.file == "rand" && self.has_rand { self.file.count as f32 } else { 0.0 }],
             hi: [self.file.hi.x, self.file.hi.y, self.file.hi.z, 0.0],
-            e: [c.seed, 0, 0, 0],
+            e: [c.seed, c.tiny, TINY_CAP, 0],
             planes: frame.planes.map(|p| p.to_array()),
             cover,
         };
@@ -838,6 +850,8 @@ impl Technique for Splats {
                     pass.set_bind_group(0, &self.binds.g0, &[]);
                     pass.set_bind_group(1, &self.binds.rast, &[]);
                     pass.dispatch_workgroups_indirect(&self.args, 0);
+                    pass.set_pipeline(&self.pipes.depth_tiny);
+                    pass.dispatch_workgroups_indirect(&self.args, 32);
                 }
                 {
                     let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("splats ident"), timestamp_writes: ctx.timer.compute("splat ident") });
@@ -845,6 +859,8 @@ impl Technique for Splats {
                     pass.set_bind_group(0, &self.binds.g0, &[]);
                     pass.set_bind_group(1, &self.binds.rast, &[]);
                     pass.dispatch_workgroups_indirect(&self.args, 0);
+                    pass.set_pipeline(&self.pipes.ident_tiny);
+                    pass.dispatch_workgroups_indirect(&self.args, 32);
                 }
                 let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("splats resolve"),

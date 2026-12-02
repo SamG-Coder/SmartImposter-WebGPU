@@ -15,6 +15,7 @@
 @group(1) @binding(0) var<storage, read_write> items: array<vec2u>;
 @group(1) @binding(1) var<storage, read_write> counters: array<atomic<u32>, 8>;
 @group(1) @binding(2) var<storage, read_write> inst_n: array<u32>;
+@group(1) @binding(7) var<storage, read_write> tiny: array<u32>;
 
 @compute @workgroup_size(64)
 fn lod(@builtin(global_invocation_id) gid: vec3u, @builtin(num_workgroups) nwg: vec3u) {
@@ -37,6 +38,20 @@ fn lod(@builtin(global_invocation_id) gid: vec3u, @builtin(num_workgroups) nwg: 
         n = u32(ceil(P.b.x * px.x * px.y));
     }
     n = clamp(n, max(P.c.z, 1u), P.a.z);
+    // `tiny`: a plant of at most P.e.y points goes into a list of single points, one thread each,
+    // instead of a 64-thread item of its own (most lanes of which would have nothing to do)
+    if (n <= P.e.y && P.a.x == MODE_CS) {
+        let tb = atomicAdd(&counters[5], n);
+        if (tb + n > P.e.z) {
+            atomicAdd(&counters[2], 1u);
+            inst_n[i] = 0u;
+            return;
+        }
+        inst_n[i] = n;
+        atomicAdd(&counters[1], n);
+        for (var j = 0u; j < n; j++) { tiny[tb + j] = (i << 3u) | j; }
+        return;
+    }
     let n_items = (n + 63u) / 64u;
     let base = atomicAdd(&counters[0], n_items);
     if (base + n_items > u32(P.d.w)) {
@@ -53,7 +68,7 @@ fn lod(@builtin(global_invocation_id) gid: vec3u, @builtin(num_workgroups) nwg: 
 
 //## args
 @group(1) @binding(1) var<storage, read_write> counters: array<atomic<u32>, 8>;
-@group(1) @binding(3) var<storage, read_write> args: array<u32, 8>;
+@group(1) @binding(3) var<storage, read_write> args: array<u32, 12>;
 
 @compute @workgroup_size(1)
 fn args_main() {
@@ -68,39 +83,42 @@ fn args_main() {
     args[6] = 0u;
     args[7] = 0u;
     atomicStore(&counters[4], n);
+    // the single points' dispatch: 64 a workgroup
+    let t = min(atomicLoad(&counters[5]), P.e.z);
+    atomicStore(&counters[6], t);
+    let g = (t + 63u) / 64u;
+    args[8] = max(min(g, 65535u), 1u);
+    args[9] = select(1u, (g + 65534u) / 65535u, g > 0u);
+    args[10] = select(0u, 1u, g > 0u);
 }
 
 //## rast
 @group(1) @binding(0) var<storage, read> items: array<vec2u>;
 @group(1) @binding(1) var<storage, read_write> counters: array<atomic<u32>, 8>;
 @group(1) @binding(2) var<storage, read> inst_n: array<u32>;
+@group(1) @binding(7) var<storage, read> tiny: array<u32>;
 @group(1) @binding(4) var<storage, read_write> zbuf: array<atomic<u32>>;
 @group(1) @binding(5) var<storage, read_write> ids: array<atomic<u32>>;
 
 // One point: the pixels whose sample point its disc covers. `ident`: false = keep the nearest
-// depth, true = write the point's number where its depth is the nearest.
-fn raster(wg: vec3u, lane: u32, ident: bool) {
-    let item_i = wg.x + wg.y * 65535u;
-    if (item_i >= atomicLoad(&counters[4])) { return; }
-    let it = items[item_i];
-    let idx = it.y * 64u + lane;
-    let n = inst_n[it.x];
+// depth, true = write the point's number `id` where its depth is the nearest.
+fn raster(plant: u32, idx: u32, id: u32, ident: bool) {
+    let n = inst_n[plant];
     if (idx >= n) { return; }
-    let p = splat_plant(it.x);
+    let p = splat_plant(plant);
     let o = place(p, idx, n);
     if (o.clip.w <= frame.cam_fwd.w) { return; }
     let c = to_screen(o.clip);
     var r = sqrt(o.area_px / PI);
     if (r > P.d.y) {
         r = P.d.y;
-        if (!ident && lane == 0u) { atomicAdd(&counters[3], 1u); }
+        if (!ident && idx % 64u == 0u) { atomicAdd(&counters[3], 1u); }
     }
     let x0 = max(i32(ceil(c.x - r - 0.5)), 0);
     let x1 = min(i32(floor(c.x + r - 0.5)), i32(frame.size.x) - 1);
     let y0 = max(i32(ceil(c.y - r - 0.5)), 0);
     let y1 = min(i32(floor(c.y + r - 0.5)), i32(frame.size.y) - 1);
     let zb = bitcast<u32>(o.depth);
-    let id = item_i * 64u + lane + 1u;
     let w = u32(frame.size.x);
     for (var y = y0; y <= y1; y++) {
         let dy = f32(y) + 0.5 - c.y;
@@ -117,18 +135,44 @@ fn raster(wg: vec3u, lane: u32, ident: bool) {
     }
 }
 
+fn raster_item(wg: vec3u, lane: u32, ident: bool) {
+    let item_i = wg.x + wg.y * 65535u;
+    if (item_i >= atomicLoad(&counters[4])) { return; }
+    let it = items[item_i];
+    raster(it.x, it.y * 64u + lane, item_i * 64u + lane + 1u, ident);
+}
+
+// single points: id = 2^31 + their place in the list
+fn raster_tiny(wg: vec3u, lane: u32, ident: bool) {
+    let e = (wg.x + wg.y * 65535u) * 64u + lane;
+    if (e >= atomicLoad(&counters[6])) { return; }
+    let t = tiny[e];
+    raster(t >> 3u, t & 7u, 0x80000000u | e, ident);
+}
+
 @compute @workgroup_size(64)
 fn depth(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) lane: u32) {
-    raster(wg, lane, false);
+    raster_item(wg, lane, false);
 }
 
 @compute @workgroup_size(64)
 fn ident(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) lane: u32) {
-    raster(wg, lane, true);
+    raster_item(wg, lane, true);
+}
+
+@compute @workgroup_size(64)
+fn depth_tiny(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) lane: u32) {
+    raster_tiny(wg, lane, false);
+}
+
+@compute @workgroup_size(64)
+fn ident_tiny(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) lane: u32) {
+    raster_tiny(wg, lane, true);
 }
 
 //## resolve
 @group(1) @binding(0) var<storage, read> items: array<vec2u>;
+@group(1) @binding(7) var<storage, read> tiny: array<u32>;
 @group(1) @binding(2) var<storage, read> inst_n: array<u32>;
 @group(1) @binding(4) var<storage, read> zbuf: array<u32>;
 @group(1) @binding(5) var<storage, read> ids: array<u32>;
@@ -149,12 +193,19 @@ fn fs_resolve(@builtin(position) pos: vec4f) -> Out {
     let pix = u32(pos.y) * u32(frame.size.x) + u32(pos.x);
     let id = ids[pix];
     if (id == 0u) { discard; }
-    let item_i = (id - 1u) / 64u;
-    let lane = (id - 1u) % 64u;
-    let it = items[item_i];
-    let idx = it.y * 64u + lane;
-    let p = splat_plant(it.x);
-    let o = place(p, idx, inst_n[it.x]);
+    var plant: u32;
+    var idx: u32;
+    if ((id & 0x80000000u) != 0u) {
+        let t = tiny[id & 0x7FFFFFFFu];
+        plant = t >> 3u;
+        idx = t & 7u;
+    } else {
+        let it = items[(id - 1u) / 64u];
+        plant = it.x;
+        idx = it.y * 64u + (id - 1u) % 64u;
+    }
+    let p = splat_plant(plant);
+    let o = place(p, idx, inst_n[plant]);
     var out: Out;
     out.colour = vec4f(shade_point(p, o), 1.0);
     out.depth = bitcast<f32>(zbuf[pix]);
