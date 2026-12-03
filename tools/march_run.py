@@ -7,7 +7,7 @@ A thin wrapper round run_bench.py and compare.py (both unchanged): the technique
 in the page's address as `&mo=...` (tm_march.rs Config), the run goes to results/NAME, and the
 captures are compared with the desktop reference of the scene (or --reference DIR), and, with
 --against, with another run's captures (for a change that must not alter the picture).
-Stations only unless --path. Uses the pack in SI_WEB_PACKS (web/README.md).
+Stations only unless --path. Uses the pack in SI_WEB_PACKS (HARNESS.md).
 """
 import argparse
 import json

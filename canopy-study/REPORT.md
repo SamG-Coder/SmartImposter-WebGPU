@@ -9,7 +9,7 @@ folder of the `temperate8` pack, under the GPU lock).
 The technique built from it is `canopy` (`web/harness/src/techniques/t5_canopy*.rs/.wgsl`,
 `canopy_go.wgsl`); its experiment rows are in [`web/RESULTS-canopy.md`](../RESULTS-canopy.md).
 Every tool here runs from this folder with `SI_WEB_PACKS` (and, for the desktop, `SI_WEB_STAGE`)
-set as `web/README.md` says.
+set as `HARNESS.md` says.
 
 | Tool | What it does |
 |---|---|

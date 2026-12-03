@@ -3,7 +3,7 @@
 //! A technique is one file in this folder (plus whatever shaders it includes). It defines a type
 //! implementing [`Technique`] and a `pub const ENTRY: Entry` naming it. build.rs lists every file
 //! here, so nothing else has to be edited: see `t0_baseline.rs` for the smallest complete one,
-//! and web/README.md, "Adding a technique".
+//! and HARNESS.md, "Adding a technique".
 
 use crate::atlas::AtlasSet;
 use crate::gpu::{Ctx, FrameInfo};

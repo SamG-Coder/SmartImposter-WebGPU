@@ -1,10 +1,12 @@
 // The harness page: loads a pack, starts one technique, then either lets you fly (default) or
-// runs the benchmark protocol and posts its results (?bench=1). See web/README.md.
+// runs the benchmark protocol and posts its results (?bench=1). See HARNESS.md.
 //
 //   ?pack=temperate8 &scene=1m|4m|16m &technique=baseline
 //   &bench=1 &run=<results folder> [&stations=a,b] [&path=0] [&unthrottled=1]
 //   &debug=N  a debug view (2 normals, 3 albedo, 4 occlusion, 5 sun visibility, 10 diffuse)
 //   &station=N  start the fly camera at station N (1-based)
+//   &pathshots=1  after everything timed, fly the camera path once more and save every frame as
+//               path/NNNN.png (for a clip; these frames are not timed)
 //   &views=x,y,z,yaw,pitch;...  extra cameras, named view1, view2, ...: the benchmark holds and
 //               captures them after the stations (select them with &stations=view1,...); the fly
 //               camera starts at the first one
@@ -283,6 +285,19 @@ async function runBench(ctx) {
     path_fps: result.path?.fps ?? null,
   };
   result.gpu_span_names = ctx.spanNames;
+  if (q.get("pathshots") === "1") {
+    await drawAll(ctx, Array(warm).fill(pack.path[0]), "path frames, settling");
+    for (let i = 0; i < pack.path.length; i++) {
+      draw(ctx, pack.path[i]);
+      await h.work_done();
+      checkGpu();
+      collectGpu(ctx);
+      ctx.gpu.clear();
+      await save(`path/${String(i).padStart(4, "0")}.png`, await pngOf(await h.capture(), w, hgt));
+      if (i % 20 === 19) hud.innerHTML = `${ctx.title}
+saving the path's frames: ${i + 1} / ${pack.path.length}`;
+    }
+  }
   await save("results.json", JSON.stringify(result, null, 1));
   await save("done.txt", "done");
   const S = result.summary;

@@ -212,7 +212,7 @@ pub fn run(env: &Env, names: &[&str], tag: &str) -> Result<()> {
     Ok(())
 }
 
-/// A harness pack (web/README.md) as a server would send it compressed: every file of `src`
+/// A harness pack (HARNESS.md) as a server would send it compressed: every file of `src`
 /// hard-linked into `dst` as it is, and beside each atlas, terrain, scene and plants file its
 /// brotli (`.br`, quality 11, 16 MB window) and zstd (`.zst`, level 19, 8 MB window: the most a
 /// browser accepts) encodings, for the study's server (`serve_enc.py`) to send with

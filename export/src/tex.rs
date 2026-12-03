@@ -6,7 +6,7 @@
 //! normal + translucency, bark colour, bark normal + occlusion + height), shrunk to `--max`
 //! texels a side as the desktop does (SI_TEX_MAX, 2048), with a full mip chain (colour averaged
 //! in linear light), each level BC7 with the desktop's own encoder (src/bc7.rs). Written as
-//! `tex_<species>.bin` (web/README.md, "Pack format") and listed in `textures.json`.
+//! `tex_<species>.bin` (HARNESS.md, "Pack format") and listed in `textures.json`.
 
 #[path = "../../desktop/src/bc7.rs"]
 mod bc7;

@@ -1,4 +1,4 @@
-//! `pack`: write the web pack (web/README.md, "Pack format") from the staging folder.
+//! `pack`: write the web pack (HARNESS.md, "Pack format") from the staging folder.
 //!
 //! Runs with the staging folder as its working directory, as the desktop engine does, because the
 //! engine code it shares finds its assets by relative path.

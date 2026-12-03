@@ -2,7 +2,7 @@
 name = "si_web_harness"
 version = "0.1.0"
 edition = "2021"
-description = "Browser WebGPU benchmark harness for the forest experiments (web/README.md)"
+description = "Browser WebGPU benchmark harness for the forest experiments (HARNESS.md)"
 
 [lib]
 crate-type = ["cdylib", "rlib"]

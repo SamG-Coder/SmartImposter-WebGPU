@@ -2,7 +2,7 @@
 
     python tools/near_lods.py --pack <packs>/temperate8 --out packs/temperate8 [--link] [--stage DIR]
 
-The pack's meshes have no levels of detail (web/README.md): a tree is a trunk and a few hundred
+The pack's meshes have no levels of detail (HARNESS.md): a tree is a trunk and a few hundred
 copies of a handful of branch meshes, each branch 20,000 to 250,000 triangles with every leaf
 modelled (0.2 mm2 a triangle), 3 to 120 million triangles a tree once placed. The desktop traces
 them; a rasteriser cannot draw them. This tool writes, per variant, `near_NN.bin`: every unique

@@ -1,4 +1,4 @@
-//! Browser WebGPU benchmark harness for the forest experiments (web/README.md).
+//! Browser WebGPU benchmark harness for the forest experiments (HARNESS.md).
 //!
 //! The page (www/main.js) fetches a pack, hands its files to a [`Harness`], names a technique
 //! and then asks for frames from given cameras; the harness draws sky and terrain, lets the

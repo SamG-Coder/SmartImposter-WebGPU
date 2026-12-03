@@ -1,4 +1,4 @@
-"""Readers for the web pack (web/README.md, "The pack format") and the maths shared by the canopy
+"""Readers for the web pack (HARNESS.md, "The pack format") and the maths shared by the canopy
 study's tools: plants, scene records, terrain heights, impostor atlases (BC3 / BC5 decoded with
 numpy), the benchmark camera, and the hemi-octahedral frame directions.
 

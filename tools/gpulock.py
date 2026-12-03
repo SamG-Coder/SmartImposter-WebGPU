@@ -1,4 +1,4 @@
-"""The one-GPU lock (web/README.md, "One GPU").
+"""The one-GPU lock (HARNESS.md, "One GPU").
 
 Several sessions share this machine's single graphics card. Before any timed run or capture a
 session takes the lock by creating the directory LOCK (creation fails while someone holds it),
@@ -17,9 +17,13 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 
-LOCK = os.environ.get("SI_GPU_LOCK", r"D:\SmartImposter\assets\cache\gpu.lock")
+# (the machine these experiments ran on shares its lock with the desktop engine's own sessions; on
+# any other machine the lock lives in the temporary folder)
+_SHARED = r"D:\SmartImposter\assets\cache\gpu.lock"
+LOCK = os.environ.get("SI_GPU_LOCK") or (_SHARED if os.path.isdir(os.path.dirname(_SHARED)) else os.path.join(tempfile.gettempdir(), "si_gpu.lock"))
 STALE = 600.0
 
 

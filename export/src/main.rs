@@ -1,4 +1,4 @@
-//! Export tool: from the desktop engine's assets to the web pack (web/README.md, "Pack format").
+//! Export tool: from the desktop engine's assets to the web pack (HARNESS.md, "Pack format").
 //!
 //! The forest, the catalog and the atlas layout are the desktop engine's own code, compiled in
 //! from `../../src` by path (nothing of the engine is changed): the exported forest is the one
@@ -102,7 +102,7 @@ impl Args {
 fn main() -> Result<()> {
     let all: Vec<String> = std::env::args().skip(1).collect();
     let Some(cmd) = all.first().cloned() else {
-        bail!("usage: si_web_export stage|pack|textures ... (see web/README.md)");
+        bail!("usage: si_web_export stage|pack|textures ... (see HARNESS.md)");
     };
     let args = Args(all);
     match cmd.as_str() {

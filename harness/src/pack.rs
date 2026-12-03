@@ -1,4 +1,4 @@
-//! The web pack as the export tool writes it (web/README.md, "Pack format"): plants, terrain and
+//! The web pack as the export tool writes it (HARNESS.md, "Pack format"): plants, terrain and
 //! a benchmark forest, parsed from the fetched files. All little-endian.
 
 use bytemuck::{Pod, Zeroable};
