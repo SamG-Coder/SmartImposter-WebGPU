@@ -46,6 +46,7 @@ EXPERIMENTS = {
     "dist1000": "dist=1000",
     "dist2000": "dist=2000",
     "miss3": "miss=3",
+    "skipself": "self=1",
     "env": "sv=env",
 }
 

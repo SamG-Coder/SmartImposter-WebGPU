@@ -94,6 +94,7 @@ final one; their times are within a few tenths of a millisecond of it (`grid8_v1
 | sx_4m_grid8_ns1 | shadows | 4m | 1920x1080 | 6.46 | 123 | debug5 30.94 (0.680) | One coverage threshold per march (the desktop's own single sample) instead of 16, averaged: the same converged picture, -1.3 ms. In one frame: see the noise rows. |
 | sx_4m_grid8_pos0 | shadows | 4m | 1920x1080 | 7.23 | 115 | debug5 31.77 (0.667) | Plant pixels' shadow rays from the baseline's parallax estimate of the texel instead of the desktop's camera march: plants 13.41 against 12.26, -0.5 ms. The march is kept. |
 | sx_4m_miss3 | shadows | 4m | 1920x1080 | 15.19 | 58 | debug5 **23.23** (0.751) | Camera rays the desktop's march lets through a crown continued through the grid to the next tree or the ground (terrain height bisection), and the shadow taken there: plants 27.1 against 43.5, bias -6.0 against +8.3. Diagnostic: the plants' remaining error is primary visibility. +7.3 ms. |
+| sx_4m_skipself | shadows | 4m | 1920x1080 | 7.71 | - | debug5 52.88 (0.537) | The pixel's own plant left out of its shadow ray (`self=1`), as the comment in `main.rgen` says the desktop does: plants 89.8 / **+70.8**, ground unchanged. The desktop does not skip it: impostor hits set the full shadow mask (`impostor.rchit`, `shadowMask = 0xFF`), and the trees are primitives of one instance (`gl_InstanceCustomIndexEXT + gl_PrimitiveID`), which an instance mask cannot leave out one by one. The comment is stale; a crown shades its own inside by the march, as here. |
 | sx_4m_grid8_terr | shadows | 4m | 1920x1080 | 12.55 | 71 | 17.85 (0.670); debug5 31.01 | **Terrain's own shadow**: the ray stepped against the height field (2 m, then 3% of the distance, to the highest ground). Ridge ground +6.2 → +4.9, but aerial ground 8x8 0.46 → 3.67 and high 2.60 → 3.95 (false hits on the interpolated heights near the start), +4.6 ms, the lit picture unchanged (17.85 against 17.84). Loser as built; an exact test against the mesh's triangles or a max-height pyramid would be the next try. |
 | sx_4m_grid8_gpu | shadows | 4m | 1920x1080 | 14.77 | 59 | debug5 30.87 (0.681) | **The whole-scene grid rebuilt on the GPU every frame** (count, allot, fill with atomics; pyramid): 6.8 ms of compute, pixel-identical (references in another order). Only worth it for a forest that changes. |
 | sx_16m_grid8_gpu | shadows | 16m | 1920x1080 | 65.77 / 59.58 | 15 / 17 | 18.28 (0.633) | 16m: 45.7 ms a rebuild. Build once. |
@@ -266,6 +267,14 @@ per pixel and at 8x8):
   near the camera is meshes. Not checked separately.
 - **The desktop's dissolve between mesh and impostor** (a 12 m band at 50 m) is not reproduced:
   impostors everywhere.
+- **The desktop's still-camera mean drifts darker with the frame count** (the march session's
+  finding: 0.9 levels at 64 frames, against a converged mean). Part of the small positive ground
+  bias here (+0.4 to +0.8) may be that, not the shadow. Not separated.
+- **Meshes cast and receive no traced shadow**: the near session draws meshes within 50 m
+  without shadows and asks for them. This pass takes any pixel with a world position, a normal
+  and (for plants) an id, so mesh pixels can be lit by it as receivers if their G-buffer is
+  written; meshes as *occluders* (the desktop's near shadows) need triangles in the structure
+  or a mesh shadow map, which is not built.
 - **Cloud shadows**: off in the references and here.
 - **Motion**: the path is measured for time only; there is no desktop reference for moving
   frames, and no temporal filter here.
