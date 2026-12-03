@@ -1,0 +1,266 @@
+{
+  "encoding": "BC7 RGBA",
+  "format": 1,
+  "species": [
+    {
+      "bytes": 11184960,
+      "file": "tex_Shrub_Heather.bin",
+      "foliage_luminance": 0.15526803953988655,
+      "maps": [
+        {
+          "height": 2048,
+          "levels": 12,
+          "slot": "foliage_ca",
+          "srgb": true,
+          "width": 2048
+        },
+        {
+          "height": 2048,
+          "levels": 12,
+          "slot": "foliage_nt",
+          "srgb": false,
+          "width": 2048
+        }
+      ],
+      "species": "Shrub_Heather"
+    },
+    {
+      "bytes": 16777520,
+      "file": "tex_Tree_Baltic_Pine.bin",
+      "foliage_luminance": 0.22676513737834333,
+      "maps": [
+        {
+          "height": 2048,
+          "levels": 12,
+          "slot": "foliage_ca",
+          "srgb": true,
+          "width": 2048
+        },
+        {
+          "height": 2048,
+          "levels": 12,
+          "slot": "foliage_nt",
+          "srgb": false,
+          "width": 2048
+        },
+        {
+          "height": 2048,
+          "levels": 12,
+          "slot": "bark_c",
+          "srgb": true,
+          "width": 1024
+        },
+        {
+          "height": 2048,
+          "levels": 12,
+          "slot": "bark_nah",
+          "srgb": false,
+          "width": 1024
+        }
+      ],
+      "species": "Tree_Baltic_Pine"
+    },
+    {
+      "bytes": 22369904,
+      "file": "tex_Tree_Common_Hazel.bin",
+      "foliage_luminance": 0.08575703966499026,
+      "maps": [
+        {
+          "height": 2048,
+          "levels": 12,
+          "slot": "foliage_ca",
+          "srgb": true,
+          "width": 2048
+        },
+        {
+          "height": 2048,
+          "levels": 12,
+          "slot": "foliage_nt",
+          "srgb": false,
+          "width": 2048
+        },
+        {
+          "height": 2048,
+          "levels": 12,
+          "slot": "bark_c",
+          "srgb": true,
+          "width": 2048
+        },
+        {
+          "height": 2048,
+          "levels": 12,
+          "slot": "bark_nah",
+          "srgb": false,
+          "width": 2048
+        }
+      ],
+      "species": "Tree_Common_Hazel"
+    },
+    {
+      "bytes": 22369904,
+      "file": "tex_Tree_English_Oak.bin",
+      "foliage_luminance": 0.1307708308510941,
+      "maps": [
+        {
+          "height": 2048,
+          "levels": 12,
+          "slot": "foliage_ca",
+          "srgb": true,
+          "width": 2048
+        },
+        {
+          "height": 2048,
+          "levels": 12,
+          "slot": "foliage_nt",
+          "srgb": false,
+          "width": 2048
+        },
+        {
+          "height": 2048,
+          "levels": 12,
+          "slot": "bark_c",
+          "srgb": true,
+          "width": 2048
+        },
+        {
+          "height": 2048,
+          "levels": 12,
+          "slot": "bark_nah",
+          "srgb": false,
+          "width": 2048
+        }
+      ],
+      "species": "Tree_English_Oak"
+    },
+    {
+      "bytes": 22369904,
+      "file": "tex_Tree_European_Beech.bin",
+      "foliage_luminance": 0.0884702530569622,
+      "maps": [
+        {
+          "height": 2048,
+          "levels": 12,
+          "slot": "foliage_ca",
+          "srgb": true,
+          "width": 2048
+        },
+        {
+          "height": 2048,
+          "levels": 12,
+          "slot": "foliage_nt",
+          "srgb": false,
+          "width": 2048
+        },
+        {
+          "height": 2048,
+          "levels": 12,
+          "slot": "bark_c",
+          "srgb": true,
+          "width": 2048
+        },
+        {
+          "height": 2048,
+          "levels": 12,
+          "slot": "bark_nah",
+          "srgb": false,
+          "width": 2048
+        }
+      ],
+      "species": "Tree_European_Beech"
+    },
+    {
+      "bytes": 22369904,
+      "file": "tex_Tree_Norway_Spruce.bin",
+      "foliage_luminance": 0.08207089385486646,
+      "maps": [
+        {
+          "height": 2048,
+          "levels": 12,
+          "slot": "foliage_ca",
+          "srgb": true,
+          "width": 2048
+        },
+        {
+          "height": 2048,
+          "levels": 12,
+          "slot": "foliage_nt",
+          "srgb": false,
+          "width": 2048
+        },
+        {
+          "height": 2048,
+          "levels": 12,
+          "slot": "bark_c",
+          "srgb": true,
+          "width": 2048
+        },
+        {
+          "height": 2048,
+          "levels": 12,
+          "slot": "bark_nah",
+          "srgb": false,
+          "width": 2048
+        }
+      ],
+      "species": "Tree_Norway_Spruce"
+    },
+    {
+      "bytes": 19573712,
+      "file": "tex_Tree_Silver_Birch.bin",
+      "foliage_luminance": 0.12125988374657218,
+      "maps": [
+        {
+          "height": 2048,
+          "levels": 12,
+          "slot": "foliage_ca",
+          "srgb": true,
+          "width": 2048
+        },
+        {
+          "height": 2048,
+          "levels": 12,
+          "slot": "foliage_nt",
+          "srgb": false,
+          "width": 2048
+        },
+        {
+          "height": 2048,
+          "levels": 12,
+          "slot": "bark_c",
+          "srgb": true,
+          "width": 2048
+        },
+        {
+          "height": 2048,
+          "levels": 12,
+          "slot": "bark_nah",
+          "srgb": false,
+          "width": 1024
+        }
+      ],
+      "species": "Tree_Silver_Birch"
+    },
+    {
+      "bytes": 11184960,
+      "file": "tex_Wild_Grass.bin",
+      "foliage_luminance": 0.21319670625046155,
+      "maps": [
+        {
+          "height": 2048,
+          "levels": 12,
+          "slot": "foliage_ca",
+          "srgb": true,
+          "width": 2048
+        },
+        {
+          "height": 2048,
+          "levels": 12,
+          "slot": "foliage_nt",
+          "srgb": false,
+          "width": 2048
+        }
+      ],
+      "species": "Wild_Grass"
+    }
+  ]
+}
