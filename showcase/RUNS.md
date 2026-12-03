@@ -48,3 +48,13 @@ lower figures.
 showed it (captured after the timed run, in a second flight, so the capture did not touch the
 timing), at 60 frames a second, scaled to 1280 x 720 and encoded with the machine's ffmpeg (H.264,
 CRF 27). The video encoding is lossy; the frames it was made from are the renderer's.
+
+## From a clean clone
+
+`git clone` of this repository into a new folder, the submodule filled, `python tools/build_site.py`
+there (the compressed pack copied in, not rebuilt), the site served by `python -m http.server`:
+the demo loaded the 4 million tree forest in the browser pane with no console errors, and a
+headless Edge with WebGPU turned off showed the page's no-adapter message. Then
+`python tools/run_bench.py --site site --technique forest --scene 4m --run clean_site_4m` in that
+clone: worst station 86.2 fps (9.65 ms, `high`), path 91.7 fps (p95 15.26 ms), and **0.00** against
+`show_site_4m` at every station (`runs/clean_site_4m`).
