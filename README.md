@@ -104,8 +104,9 @@ band.
 
 ## Run it
 
-**The demo.** The built site is the `gh-pages` branch: serve it with any static web server and
-open it in a browser with WebGPU.
+**The demo: https://samg-coder.github.io/SmartImposter-WebGPU/** (a desktop browser with WebGPU;
+it downloads 420 to 730 MB). The site is the `gh-pages` branch; to run it locally, serve that
+branch with any static web server.
 
 ```
 git clone --branch gh-pages --depth 1 https://github.com/SamG-Coder/SmartImposter-WebGPU site
