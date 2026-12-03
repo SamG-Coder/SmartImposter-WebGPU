@@ -13,7 +13,7 @@
 //       a slow camera move; per frame the difference from the frame before (flicker and pops),
 //       then a hold: the last moving frame against the converged picture of the same camera
 
-import init, { Harness, take_errors, near_set, near_read, near_stats } from "/pkg/si_web_harness.js";
+import init, { Harness, take_errors, near_set, near_read, near_stats } from "./pkg/si_web_harness.js";
 
 const q = new URLSearchParams(location.search);
 const hud = document.getElementById("hud");
@@ -21,7 +21,7 @@ const canvas = document.getElementById("view");
 const packName = q.get("pack") ?? "temperate8";
 const sceneName = q.get("scene") ?? "1m";
 const run = q.get("run") ?? `near_${q.get("test")}`;
-const base = `/packs/${packName}/`;
+const base = `packs/${packName}/`;
 
 function fail(e) {
   const text = String(e?.stack ?? e);

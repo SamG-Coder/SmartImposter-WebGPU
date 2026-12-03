@@ -25,7 +25,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gpulock  # noqa: E402
 
 WEB = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-EXE = os.environ.get("SI_DESKTOP_EXE", r"D:\SmartImposter-micro\target-dev\release\smart_imposter.exe")
+EXE = os.environ.get("SI_DESKTOP_EXE", os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "desktop", "target", "release", "smart_imposter.exe"))
 DLSS = os.environ.get("SI_DLSS_DIR", r"D:\SmartImposter\assets\dlss")
 # every species pack in the staging folder (file name contains one of these): passed to the
 # engine and to the export alike, so both grow the same forest

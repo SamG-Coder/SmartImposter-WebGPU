@@ -362,9 +362,9 @@ impl Splats {
         let cfg_text = url_param("so").unwrap_or_default();
         let cfg = Config::parse(&cfg_text);
         let pack = url_param("pack").unwrap_or_else(|| "temperate8".into());
-        let file = fetch_sync(&format!("/packs/{pack}/splats_{:02}.bin", cfg.species)).and_then(|b| parse_surfels(&b)).unwrap_or_else(|e| panic!("splats: {e}"));
+        let file = fetch_sync(&format!("packs/{pack}/splats_{:02}.bin", cfg.species)).and_then(|b| parse_surfels(&b)).unwrap_or_else(|e| panic!("splats: {e}"));
         // the shuffled control order (`file:rand`), the same surfels, if it is there
-        let rand = fetch_sync(&format!("/packs/{pack}/splats_{:02}_rand.bin", cfg.species)).and_then(|b| parse_surfels(&b)).ok().filter(|r| r.count == file.count);
+        let rand = fetch_sync(&format!("packs/{pack}/splats_{:02}_rand.bin", cfg.species)).and_then(|b| parse_surfels(&b)).ok().filter(|r| r.count == file.count);
         let has_rand = rand.is_some();
         let positions: Vec<Vec3> = file
             .records

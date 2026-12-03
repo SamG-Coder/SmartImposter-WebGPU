@@ -8,7 +8,7 @@
 //! in linear light), each level BC7 with the desktop's own encoder (src/bc7.rs). Written as
 //! `tex_<species>.bin` (web/README.md, "Pack format") and listed in `textures.json`.
 
-#[path = "../../../src/bc7.rs"]
+#[path = "../../desktop/src/bc7.rs"]
 mod bc7;
 
 use crate::Args;

@@ -29,6 +29,18 @@ pub fn take_errors() -> String {
 ")).unwrap_or_default()
 }
 
+/// Decode one brotli stream: a part of a file of the site's compressed pack
+/// (`tools/build_site.py`). Lossless: what comes out is the pack file's own bytes.
+#[wasm_bindgen]
+pub fn unbrotli(bytes: &[u8], raw_size: usize) -> Result<Vec<u8>, JsValue> {
+    let mut out = Vec::with_capacity(raw_size);
+    std::io::copy(&mut brotli_decompressor::Decompressor::new(bytes, 1 << 16), &mut out).map_err(js_err)?;
+    if out.len() != raw_size {
+        return Err(js_err(format!("a brotli part decoded to {} bytes, not {raw_size}", out.len())));
+    }
+    Ok(out)
+}
+
 fn js_err(e: impl std::fmt::Display) -> JsValue {
     JsValue::from_str(&e.to_string())
 }

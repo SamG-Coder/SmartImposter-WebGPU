@@ -176,7 +176,7 @@ impl Meshes {
     fn load(ctx: &Ctx, world: &World) -> (Vec<Option<VariantMeshes>>, Vec<Bucket>, Vec<[f32; 12]>, Vec<(f32, f32)>, f64, wgpu::BindGroupLayout) {
         let d = &ctx.device;
         let pack = data::url_param("pack").unwrap_or_else(|| "temperate8".into());
-        let base = format!("/packs/{pack}/");
+        let base = format!("packs/{pack}/");
         let mat_sampler = d.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("forest materials"),
             address_mode_u: wgpu::AddressMode::Repeat,

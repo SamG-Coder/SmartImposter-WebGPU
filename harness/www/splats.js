@@ -10,7 +10,7 @@
 //           "debug": 0, "base": "<settings every item gets>", "items": [{ "name", "so",
 //           "camera"?, "frames"?, "warm"? }] }
 
-import init, { Harness, take_errors } from "/pkg/si_web_harness.js";
+import init, { Harness, take_errors } from "./pkg/si_web_harness.js";
 
 const q = new URLSearchParams(location.search);
 const hud = document.getElementById("hud");
@@ -18,7 +18,7 @@ const canvas = document.getElementById("view");
 const packName = q.get("pack") ?? "temperate8";
 const sceneName = q.get("scene") ?? "4m";
 const run = q.get("run") ?? "splats_study";
-const base = `/packs/${packName}/`;
+const base = `packs/${packName}/`;
 
 function fail(e) {
   const text = String(e?.stack ?? e);

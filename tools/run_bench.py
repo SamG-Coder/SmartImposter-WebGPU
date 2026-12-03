@@ -69,6 +69,7 @@ def main():
     ap.add_argument("--scene", default="4m")
     ap.add_argument("--pack", default="temperate8")
     ap.add_argument("--packs", default=None, help="folder that holds the packs (default web/packs or SI_WEB_PACKS)")
+    ap.add_argument("--site", default=None, help="benchmark a built site folder (tools/build_site.py) as it is served: its own pages, WebAssembly and compressed pack")
     ap.add_argument("--run", default="", help="results folder name (default <technique>_<scene>)")
     ap.add_argument("--stations", default="", help="only these stations (comma separated)")
     ap.add_argument("--no-path", action="store_true", help="stations only, not the camera path")
@@ -84,7 +85,7 @@ def main():
     out_dir = os.path.join(results, run)
     shutil.rmtree(out_dir, ignore_errors=True)
     os.makedirs(out_dir)
-    if not os.path.exists(os.path.join(WEB, "harness", "pkg", "si_web_harness_bg.wasm")):
+    if not a.site and not os.path.exists(os.path.join(WEB, "harness", "pkg", "si_web_harness_bg.wasm")):
         sys.exit("the harness is not built: python tools/build.py")
 
     done = threading.Event()
@@ -97,7 +98,7 @@ def main():
             state["error"] = open(path, encoding="utf8", errors="replace").read()
             done.set()
 
-    srv, port = serve.start(0, a.packs, results, on_save)
+    srv, port = serve.start(0, a.packs, results, on_save, site=a.site)
     exe = find_browser()
     profile = os.path.join(results, "_profile")
     shutil.rmtree(profile, ignore_errors=True)
@@ -112,7 +113,7 @@ def main():
         query += f"&debug={a.debug}"
     if not a.throttled:
         query += "&unthrottled=1"
-    url = f"http://127.0.0.1:{port}/?{query}"
+    url = f"http://127.0.0.1:{port}/{'bench.html' if a.site else ''}?{query}"
     flags = [
         f"--user-data-dir={profile}", "--no-first-run", "--no-default-browser-check", "--disable-sync",
         "--disable-extensions", "--disable-component-update", "--disable-features=Translate,msEdgeWelcomePage,msImplicitSignin",

@@ -60,6 +60,10 @@ const OPT_PROJECT: u32 = 0u;
 const OPT_HMAX: u32 = 2u;
 const OPT_HBYTE: bool = true;
 const OPT_PAIRS: bool = false;
+// (`shadows`' later experiment of leaving the pixel's own tree out of its ray: off, as the desktop
+// marches it; RESULTS-shadows.md. Declared so the copied tree_vis compiles unchanged.)
+const OPT_SELF: bool = false;
+var<private> self_tree: u32;
 // impostor.rint
 const SHELL: f32 = 0.12;
 const LAYER: f32 = 0.12;

@@ -23,6 +23,16 @@ pub fn url_param(name: &str) -> Option<String> {
 /// cannot ask for bytes; it asks for text in a character set that maps every byte to one
 /// character, and takes the bytes back out of the characters.)
 pub fn fetch_sync(url: &str) -> Result<Vec<u8>, String> {
+    // A page that has already fetched the file (the demo, and any page on the site's compressed
+    // pack, whose parts it decodes before the technique starts) leaves it in `globalThis.siFiles`,
+    // a Map from this URL to its bytes: take it from there, once.
+    if let Some(map) = js_sys::Reflect::get(&js_sys::global(), &JsValue::from_str("siFiles")).ok().and_then(|m| m.dyn_into::<js_sys::Map>().ok()) {
+        let key = JsValue::from_str(url);
+        if let Ok(a) = map.get(&key).dyn_into::<js_sys::Uint8Array>() {
+            map.delete(&key);
+            return Ok(a.to_vec());
+        }
+    }
     let f = js_sys::Function::new_with_args(
         "url",
         "var x = new XMLHttpRequest(); x.open('GET', url, false); x.overrideMimeType('text/plain; charset=x-user-defined'); x.send();

@@ -12,7 +12,7 @@ use anyhow::{bail, Result};
 use rayon::prelude::*;
 use std::ffi::c_void;
 
-#[path = "../../../src/bc7.rs"]
+#[path = "../../desktop/src/bc7.rs"]
 #[allow(dead_code)]
 mod bc7;
 

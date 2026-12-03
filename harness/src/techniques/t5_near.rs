@@ -526,7 +526,7 @@ impl Near {
         assert!(world.variants.len() <= MAX_VARIANTS, "the near technique's variant table holds {MAX_VARIANTS}");
         let settings = Settings::from_url();
         let pack = data::url_param("pack").unwrap_or_else(|| "temperate8".into());
-        let base = format!("/packs/{pack}/");
+        let base = format!("packs/{pack}/");
 
         // ---- every plant of the scene, in the pack's order (the impostor draw)
         let (upright, tilted) = (world.scene.upright(), world.scene.tilted());

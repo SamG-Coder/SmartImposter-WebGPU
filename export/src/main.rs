@@ -16,17 +16,17 @@
 
 #![allow(dead_code)]
 
-#[path = "../../../src/asset.rs"]
+#[path = "../../desktop/src/asset.rs"]
 mod asset;
-#[path = "../../../src/atlas.rs"]
+#[path = "../../desktop/src/atlas.rs"]
 mod atlas;
-#[path = "../../../src/biome.rs"]
+#[path = "../../desktop/src/biome.rs"]
 mod biome;
-#[path = "../../../src/catalog.rs"]
+#[path = "../../desktop/src/catalog.rs"]
 mod catalog;
-#[path = "../../../src/erosion.rs"]
+#[path = "../../desktop/src/erosion.rs"]
 mod erosion;
-#[path = "../../../src/world.rs"]
+#[path = "../../desktop/src/world.rs"]
 mod world;
 
 /// What the engine sources above name but this tool never runs: the lawn's switches (their

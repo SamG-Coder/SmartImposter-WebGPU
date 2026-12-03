@@ -5,8 +5,12 @@
 //   &bench=1 &run=<results folder> [&stations=a,b] [&path=0] [&unthrottled=1]
 //   &debug=N  a debug view (2 normals, 3 albedo, 4 occlusion, 5 sun visibility, 10 diffuse)
 //   &station=N  start the fly camera at station N (1-based)
+//   &views=x,y,z,yaw,pitch;...  extra cameras, named view1, view2, ...: the benchmark holds and
+//               captures them after the stations (select them with &stations=view1,...); the fly
+//               camera starts at the first one
 
-import init, { Harness, technique_list, take_errors } from "/pkg/si_web_harness.js";
+import init, { Harness, technique_list, take_errors, unbrotli } from "./pkg/si_web_harness.js";
+import { PackFiles } from "./loader.js";
 
 const q = new URLSearchParams(location.search);
 const hud = document.getElementById("hud");
@@ -17,7 +21,8 @@ const sceneName = q.get("scene") ?? "1m";
 const technique = q.get("technique") ?? "baseline";
 const bench = q.get("bench") === "1";
 const run = q.get("run") ?? `${technique}_${sceneName}`;
-const base = `/packs/${packName}/`;
+const base = `packs/${packName}/`;
+const files = new PackFiles(base, unbrotli);
 
 function fail(e) {
   const text = String(e?.stack ?? e);
@@ -32,9 +37,7 @@ window.addEventListener("unhandledrejection", (e) => fail(e.reason));
 
 async function bytes(file, what) {
   hud.textContent = `loading ${what}...`;
-  const r = await fetch(base + file);
-  if (!r.ok) throw new Error(`${base + file}: HTTP ${r.status}. Is the pack exported (web/README.md) and the server's --packs right?`);
-  return new Uint8Array(await r.arrayBuffer());
+  return await files.file(file, what);
 }
 
 const nextFrame = () => new Promise((r) => requestAnimationFrame(r));
@@ -54,7 +57,12 @@ function stats(v) {
 
 async function main() {
   await init();
-  const pack = await (await fetch(base + "pack.json")).json();
+  const pack = await files.open();
+  (q.get("views") ?? "").split(";").filter(Boolean).forEach((v, i) => {
+    const cam = v.split(",").map(Number);
+    if (cam.length !== 5 || cam.some((x) => !Number.isFinite(x))) throw new Error(`views: ${v} is not x,y,z,yaw,pitch`);
+    pack.stations.push({ name: `view${i + 1}`, view: null, cam });
+  });
   const scene = pack.scenes.find((s) => s.name === sceneName);
   if (!scene) throw new Error(`pack ${packName} has no scene ${sceneName} (${pack.scenes.map((s) => s.name).join(", ")})`);
   const names = JSON.parse(technique_list());
@@ -69,6 +77,11 @@ async function main() {
   for (let i = 0; i < pack.variants.length; i++) h.load_atlas(i, await bytes(pack.variants[i].atlas, `atlas ${i + 1} of ${pack.variants.length}: ${pack.variants[i].name}`));
   h.load_terrain(await bytes(pack.terrain.file, "terrain"));
   h.load_scene(await bytes(scene.file, `scene ${sceneName} (${fmt(scene.plants)} plants)`));
+  // (the site's compressed pack only: the files the technique fetches itself while it starts)
+  if (technique === "forest" || technique === "near") {
+    hud.textContent = "loading meshes...";
+    await files.preload(files.meshFiles(pack), (n) => n);
+  }
   hud.textContent = "building...";
   await nextFrame();
   h.start(technique);
@@ -103,7 +116,8 @@ function collectGpu(ctx) {
 
 function interactive(ctx) {
   const { h, pack } = ctx;
-  let cam = [...pack.stations[Math.max(0, Math.min(pack.stations.length, Number(q.get("station") ?? 1)) - 1)].cam];
+  const first = q.get("views") ? pack.stations.find((s) => s.name === "view1") : null;
+  let cam = [...(first ?? pack.stations[Math.max(0, Math.min(pack.stations.length, Number(q.get("station") ?? 1)) - 1)]).cam];
   const keys = new Set();
   let playing = -1;
   help.innerHTML = `drag: look   W A S D: fly   Q E: down, up   Shift: fast\n1-${pack.stations.length}: stations   P: fly the benchmark path\n` +
