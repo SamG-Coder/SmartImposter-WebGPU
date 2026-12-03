@@ -69,7 +69,9 @@ export class PackFiles {
       if (counted) this.tick(b.length, what);
       return b;
     }
-    const len = Number(r.headers.get("Content-Length") ?? 0);
+    // (no check against Content-Length: a server that gzips the response, as GitHub Pages does
+    // for small files, gives the compressed length while the body arrives decoded; the parts
+    // are checked against files.json instead)
     const reader = r.body.getReader();
     const chunks = [];
     let got = 0;
@@ -80,7 +82,6 @@ export class PackFiles {
       got += value.length;
       this.tick(value.length, what);
     }
-    if (len && got !== len) throw new Error(`${url}: got ${got} of ${len} bytes`);
     const out = new Uint8Array(got);
     let o = 0;
     for (const c of chunks) { out.set(c, o); o += c.length; }
@@ -103,6 +104,9 @@ export class PackFiles {
         const k = next++;
         const p = m.parts[k];
         const packed = await this.fetchBytes(this.base + p.file, what, true);
+        if (packed.length !== p.bytes && packed.length !== p.raw) {
+          throw new Error(`${p.file}: got ${packed.length} bytes, files.json says ${p.bytes}`);
+        }
         // (a server that decoded the part itself, mapping some extension to an encoding, sent
         // the raw bytes: take them as they are)
         const raw = packed.length === p.raw && p.raw !== p.bytes ? packed : this.unbrotli(packed, p.raw);
